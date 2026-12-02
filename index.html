@@ -104,14 +104,14 @@
   <div id="root"></div>
   <script>
 // =========================================================================
-// 1. CONSTANTES, AUTENTICACIÓN (SCRIPT DE USUARIOS) Y MOTOR FINANCIERO
+// 1. CONSTANTES, AUTENTICACIÓN (SERVIDOR SEGURO) Y MOTOR FINANCIERO
 // =========================================================================
 const GAS_USUARIOS_URL = "https://script.google.com/macros/s/AKfycbyPGo-OSC0KZcz03bAMpKQ82cipc2T1LNztaI229FhYqqNNXqG1oSb6hPPgVSSU3piqiw/exec";
 // Pega aquí la URL /exec al implementar Code_MiCalendario_Cifrado.gs (en blanco usa modo local/demo sin errores)
 const GAS_BOVEDA_URL = "https://script.google.com/macros/s/AKfycbxlgqmf3j2zeiOz6hIhXqXoK8Km2JCYUvSS9I2Guf0VOMjpJ-AhDAKH95EyC5y2iy6D/exec";
 const BOVEDA_APP_KEY = "CB_MICAL_2026_SEC";
 
-// Motor Criptográfico Nativo AES-256-GCM (Zero-Knowledge en Google Sheets)
+// Motor Criptográfico Nativo AES-256-GCM (Zero-Knowledge en Servidor Seguro)
 const derivarLlaveAES = async (secreto) => {
   const enc = new TextEncoder();
   const keyMat = await crypto.subtle.importKey("raw", enc.encode(String(secreto || "CREDIBAN_KEY")), "PBKDF2", false, ["deriveKey"]);
@@ -137,19 +137,23 @@ const cifrarPayloadAES = async (obj, secreto) => {
   return "ENC_V1:" + btoa(bin);
 };
 const descifrarPayloadAES = async (str, secreto) => {
-  if (!str || typeof str !== "string") return null;
-  if (str.startsWith("ENC_V1:B64:")) {
-    return JSON.parse(decodeURIComponent(escape(atob(str.slice(11)))));
+  try {
+    if (!str || typeof str !== "string") return null;
+    if (str.startsWith("ENC_V1:B64:")) {
+      return JSON.parse(decodeURIComponent(escape(atob(str.slice(11)))));
+    }
+    if (!str.startsWith("ENC_V1:") || !window.crypto || !crypto.subtle) return null;
+    const bin = atob(str.slice(7));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const iv = bytes.slice(0, 12);
+    const data = bytes.slice(12);
+    const key = await derivarLlaveAES(secreto);
+    const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data);
+    return JSON.parse(new TextDecoder().decode(plainBuf));
+  } catch {
+    return null;
   }
-  if (!str.startsWith("ENC_V1:") || !window.crypto || !crypto.subtle) return null;
-  const bin = atob(str.slice(7));
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  const iv = bytes.slice(0, 12);
-  const data = bytes.slice(12);
-  const key = await derivarLlaveAES(secreto);
-  const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data);
-  return JSON.parse(new TextDecoder().decode(plainBuf));
 };
 const STORAGE_AUTH_KEY = "crediban_mical_simple_auth_cache_v1";
 const STORAGE_DATA_PREFIX = "crediban_mical_simple_data_v1_";
@@ -159,8 +163,8 @@ const METAS_ASESOR_DEFAULT = {};
 const COLOCADO_MES_DEMO = {};
 const TELEFONOS_SEDE_PARAMETROS = { HUACHO: "976241803", "SED-HUA": "976241803", HUARAZ: "972785562", "SED-HRZ": "972785562", ICA: "940744307", "SED-ICA": "940744307" };
 const STORAGE_ACTIVIDAD_GLOBAL_KEY = "CREDIBAN_ACTIVIDAD_GLOBAL_V1";
-const construirActividadDemoGlobal = () => [];
-const DEMO_ADMIN_CARTERA_SEDE = () => ({ HUACHO: [], HUARAZ: [], ICA: [] });
+const construirActividadInicial = () => [];
+const CARTERA_SEDES_INICIAL = () => ({ HUACHO: [], HUARAZ: [], ICA: [] });
 
 const obtenerHoyISO = () => {
   const d = new Date();
@@ -188,7 +192,10 @@ const FERIADOS_PERU_CATALOGO = {
   "12-09": "Batalla de Ayacucho",
   "12-25": "Navidad"
 };
-const FERIADOS_PERU_MM_DD = Object.keys(FERIADOS_PERU_CATALOGO);
+let FERIADOS_ACTIVOS_MAP = { ...FERIADOS_PERU_CATALOGO };
+const setFeriadosActivosGlobal = (mapa) => {
+  if (mapa && typeof mapa === "object") FERIADOS_ACTIVOS_MAP = { ...mapa };
+};
 
 const PLANTILLAS_DEFECTO = {
   A: {
@@ -338,7 +345,7 @@ const isHolidayOrWeekend = dateObj => {
   const day = dateObj.getDay();
   if (day === 0 || day === 6) return true;
   const mmdd = String(dateObj.getMonth() + 1).padStart(2, "0") + "-" + String(dateObj.getDate()).padStart(2, "0");
-  return FERIADOS_PERU_MM_DD.includes(mmdd);
+  return Boolean(FERIADOS_ACTIVOS_MAP[mmdd]);
 };
 const obtenerCuotaRaw = (monto, cuotas, freq, diasGracia, tasaDec) => {
   if (monto <= 0 || cuotas <= 0 || freq <= 0) return 0;
@@ -629,7 +636,7 @@ const construirTextoMoraMulti = (pago, todasCuotas, modoMora, presentacion, mont
 };
 
 // Datos iniciales demostrativos (se cargan solo si el asesor inicia por primera vez en modo demo)
-const construirDatosDemo = () => ({ clientes: [], cuotas: [], cancelados: [], pagosLog: [] });
+const construirDatosIniciales = () => ({ clientes: [], cuotas: [], cancelados: [], pagosLog: [] });
 
 // =========================================================================
 // 2. COMPONENTES COMPARTIDOS: LOGO, EDITOR DE MENSAJES Y ALERTA DUPLICADO
@@ -794,6 +801,349 @@ function EditorBloquesMensaje({ plantillas, setPlantillas, presentacionTexto, on
 // =========================================================================
 // 3. APLICACIÓN PRINCIPAL: MI CALENDARIO — SIMPLIFICADO (POR ASESOR)
 // =========================================================================
+
+// ============================================================================
+// MOTOR 19 COLUMNAS + CALCULADORA INVERSA (CARGA MASIVA / RESET CIFRADO GERENCIA)
+// ============================================================================
+const EXCEL_COLUMNS_19 = [
+  { key: "cli", label: "CLI", width: "74px" },
+  { key: "credito", label: "CREDITO", width: "86px" },
+  { key: "cliente", label: "CLIENTE", width: "175px" },
+  { key: "telefono", label: "TELEFONO", width: "92px" },
+  { key: "nCuota", label: "# CUOTA", width: "68px" },
+  { key: "atraso", label: "ATRASO", width: "66px" },
+  { key: "saldoCuota", label: "SALDO CUOTAS", width: "96px" },
+  { key: "saldoKCuota", label: "SALDO K CUOTA", width: "98px" },
+  { key: "separador", label: "SEP", width: "44px" },
+  { key: "totalSaldo", label: "TOTAL SALDO", width: "96px" },
+  { key: "direccion", label: "DIRECCION", width: "145px" },
+  { key: "referencia", label: "REFERENCIA", width: "130px" },
+  { key: "desembolso", label: "DESEMBOLSO", width: "96px" },
+  { key: "saldoKCred", label: "SALDO K CRED", width: "98px" },
+  { key: "plazo", label: "PLAZO", width: "88px" },
+  { key: "cuotaOrig", label: "CUOTA ORIG", width: "92px" },
+  { key: "moraCuota", label: "MORA CUOTA", width: "88px" },
+  { key: "grupo", label: "GRUPO", width: "110px" },
+  { key: "asesor", label: "ASESOR", width: "140px" }
+];
+
+const createEmptyExcelRow19 = () => {
+  const row = {};
+  EXCEL_COLUMNS_19.forEach(c => { row[c.key] = ""; });
+  return row;
+};
+const isRowEmpty19 = row => !row || EXCEL_COLUMNS_19.every(c => !String(row[c.key] || "").trim());
+const createEmptyGrid19 = (count = 60) => Array.from({ length: count }, () => createEmptyExcelRow19());
+const padGrid19 = (rows, minRows = 60) => {
+  const clean = rows.filter(r => !isRowEmpty19(r));
+  const target = Math.max(minRows, clean.length + 12);
+  const out = [...clean];
+  while (out.length < target) out.push(createEmptyExcelRow19());
+  return out;
+};
+const parseIntSafe19 = val => {
+  if (typeof val === "number") return Math.round(val);
+  const m = String(val || "").match(/-?\d+/);
+  return m ? parseInt(m[0], 10) : 0;
+};
+const splitLineSafe19 = line => {
+  if (line.includes("\t")) return line.split("\t");
+  const sep = (line.split(";").length > line.split(",").length) ? ";" : ",";
+  const res = [];
+  let cur = "";
+  let inQ = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+      else inQ = !inQ;
+    } else if (ch === sep && !inQ) {
+      res.push(cur); cur = "";
+    } else cur += ch;
+  }
+  res.push(cur);
+  return res;
+};
+const convertPastedTextToExcelRows19 = rawText => {
+  const lines = String(rawText || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n").filter(l => l.trim() !== "");
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const cols = splitLineSafe19(lines[i]).map(c => c.trim().replace(/^"|"$/g, ""));
+    if (cols.length < 3) continue;
+    const upper0 = (cols[0] || "").toUpperCase();
+    const upper1 = (cols[1] || "").toUpperCase();
+    const upper2 = (cols[2] || "").toUpperCase();
+    if (
+      (upper0 === "CLI" && upper1.includes("CRED")) ||
+      (upper1 === "CLI" && upper2.includes("CRED")) ||
+      upper2 === "CLIENTE" || upper1 === "CLIENTE"
+    ) continue;
+    let offset = 0;
+    if (cols.length >= 20 && (!cols[0] || /^\d{1,4}$/.test(cols[0])) && /^\d{4,}$/.test(cols[2] || "")) {
+      offset = 1;
+    }
+    const row = createEmptyExcelRow19();
+    EXCEL_COLUMNS_19.forEach((colDef, idx) => {
+      row[colDef.key] = cols[idx + offset] !== undefined ? cols[idx + offset] : "";
+    });
+    if (!isRowEmpty19(row)) out.push(row);
+  }
+  return out;
+};
+const auditGridColumns19 = rows => {
+  const nonEmpty = rows.filter(r => !isRowEmpty19(r));
+  if (!nonEmpty.length) return null;
+  let conDesembolso = 0;
+  let conCuotaOrig = 0;
+  let conAsesor = 0;
+  let clienteNumerico = 0;
+  nonEmpty.forEach(r => {
+    if (parseNum(r.desembolso) > 0) conDesembolso++;
+    if (parseNum(r.cuotaOrig) > 0) conCuotaOrig++;
+    if (String(r.asesor || "").trim().length >= 3) conAsesor++;
+    if (/^\d{7,}$/.test(String(r.cliente || "").trim())) clienteNumerico++;
+  });
+  const total = nonEmpty.length;
+  if (clienteNumerico / total > 0.5) {
+    return "Parece que las columnas están corridas: en 'CLIENTE' hay números. Verifica pegar desde la columna CLI hasta ASESOR (19 columnas).";
+  }
+  if (conDesembolso === 0 && conCuotaOrig === 0) {
+    return "No se detectaron montos en 'DESEMBOLSO' ni 'CUOTA ORIG'. Revisa que el pegado incluya las 19 columnas completas.";
+  }
+  if (conAsesor === 0) {
+    return "La columna 19 ('ASESOR') está vacía. Inclúyela para asignar cada crédito al asesor correcto.";
+  }
+  return null;
+};
+const resolverTasaInversa19 = (P, N, F, G, C_obs) => {
+  if (P <= 0 || N <= 0 || F <= 0 || C_obs <= 0) return { tem: 0, exacto: false };
+  if (C_obs * N <= P) return { tem: 0, exacto: true };
+  let lo = 0, hi = 120;
+  for (let i = 0; i < 80; i++) {
+    const mid = (lo + hi) / 2;
+    const c = obtenerCuotaRaw(P, N, F, G, mid / 100);
+    if (c < C_obs) lo = mid; else hi = mid;
+  }
+  const temUpper = hi;
+  let lo2 = 0, hi2 = temUpper;
+  const targetLow = Math.max(0, C_obs - 0.1);
+  for (let i = 0; i < 80; i++) {
+    const mid = (lo2 + hi2) / 2;
+    const c = obtenerCuotaRaw(P, N, F, G, mid / 100);
+    if (c <= targetLow) lo2 = mid; else hi2 = mid;
+  }
+  const temLower = lo2;
+  const match = t => Math.abs(obtenerCuotaSistema(P, N, F, G, t) - C_obs) < 0.001;
+  const candidates = [];
+  const intMin = Math.ceil(temLower);
+  const intMax = Math.floor(temUpper);
+  for (let t = intMin; t <= intMax; t++) candidates.push(t);
+  for (let t = Math.ceil(temLower * 2) / 2; t <= temUpper + 1e-6; t += 0.5) candidates.push(Math.round(t * 10) / 10);
+  for (let t = Math.ceil(temLower * 10) / 10; t <= temUpper + 1e-6; t += 0.1) candidates.push(Math.round(t * 10) / 10);
+  const mid2 = Math.round(((temLower + temUpper) / 2) * 100) / 100;
+  candidates.push(mid2, Math.round(temUpper * 100) / 100, Math.round(temLower * 100) / 100);
+  for (const cand of candidates) {
+    if (cand >= 0 && match(cand)) return { tem: cand, exacto: true };
+  }
+  return { tem: mid2, exacto: false };
+};
+const resolverFechaDesembolsoInversa19 = (fechaCorteISO, atrasoDias, kCuota, F, G, P, N, temPct) => {
+  const corte = /^\d{4}-\d{2}-\d{2}$/.test(fechaCorteISO || "") ? fechaCorteISO : obtenerHoyISO();
+  const k = Math.max(1, parseInt(kCuota, 10) || 1);
+  const atr = parseInt(atrasoDias, 10) || 0;
+  const fechaVencK = addDaysISO(corte, -atr);
+  const [vy, vm, vd] = fechaVencK.split("-").map(Number);
+  const cur = new Date(vy, vm - 1, vd, 12, 0, 0);
+  if (F === 1) {
+    let steps = k;
+    while (steps > 0) {
+      cur.setDate(cur.getDate() - 1);
+      if (!isHolidayOrWeekend(cur)) steps--;
+    }
+    if (G > 0) cur.setDate(cur.getDate() - G);
+  } else {
+    cur.setDate(cur.getDate() - (k * F + G));
+  }
+  const toISO = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const baseISO = toISO(cur);
+  if (P > 0 && N > 0 && k <= N) {
+    const check = candISO => {
+      const sim = simularCreditoCrediban({ monto: P, frecuencia: F, nroCuotas: N, tasaTEM: temPct, diasGracia: G, fechaDesembolsoISO: candISO });
+      return sim.cronograma[k - 1]?.fechaISO === fechaVencK;
+    };
+    if (check(baseISO)) return baseISO;
+    for (const delta of [1, -1, 2, -2]) {
+      const alt = addDaysISO(baseISO, delta);
+      if (check(alt)) return alt;
+    }
+  }
+  return baseISO;
+};
+const detectarPlazoYFreq19 = (plazoRaw, cuotasList, P, C_obs, saldoKCred, override) => {
+  const txt = String(plazoRaw || "").toUpperCase().trim();
+  let N = parseIntSafe19(txt);
+  const maxCuotaNro = cuotasList.reduce((m, c) => Math.max(m, c.nCuota || 0), 0);
+  if (override && override.plazo > 0) N = parseInt(override.plazo, 10);
+  if (!N || N < maxCuotaNro) N = Math.max(maxCuotaNro, 1);
+
+  if (override && override.frecuencia > 0) {
+    return { plazo: N, frecuencia: parseInt(override.frecuencia, 10), nivelDeteccion: "Manual" };
+  }
+  // Nivel 1: texto explícito en plazo
+  const mCada = txt.match(/(?:CADA\s*|\/\s*)(\d{1,2})/);
+  if (mCada) {
+    const fNum = parseInt(mCada[1], 10);
+    if ([1, 7, 14, 15, 30].includes(fNum)) return { plazo: N, frecuencia: fNum === 15 ? 14 : fNum, nivelDeteccion: "N1-Texto" };
+  }
+  if (/DIAR|\b1D\b/.test(txt)) return { plazo: N, frecuencia: 1, nivelDeteccion: "N1-Texto" };
+  if (/SEMAN|\b7D\b/.test(txt)) return { plazo: N, frecuencia: 7, nivelDeteccion: "N1-Texto" };
+  if (/CATORC|QUINC|\b14D\b|\b15D\b/.test(txt)) return { plazo: N, frecuencia: 14, nivelDeteccion: "N1-Texto" };
+  if (/MENS|\b30D\b/.test(txt)) return { plazo: N, frecuencia: 30, nivelDeteccion: "N1-Texto" };
+
+  // Nivel 2: diferencia de atraso entre >=2 cuotas
+  const sorted = [...cuotasList].filter(c => c.nCuota > 0).sort((a, b) => a.nCuota - b.nCuota);
+  if (sorted.length >= 2) {
+    const dk = sorted[sorted.length - 1].nCuota - sorted[0].nCuota;
+    const da = sorted[0].atraso - sorted[sorted.length - 1].atraso;
+    if (dk > 0 && da > 0) {
+      const avg = da / dk;
+      const fDet = avg >= 25 ? 30 : avg >= 11 ? 14 : avg >= 5 ? 7 : 1;
+      return { plazo: N, frecuencia: fDet, nivelDeteccion: "N2-Atraso" };
+    }
+  }
+  // Nivel 3: tasa implícita de período
+  const firstC = sorted[0];
+  const saldoRef = saldoKCred > 0 ? saldoKCred : P;
+  if (firstC && firstC.saldoKCuota > 0 && C_obs > firstC.saldoKCuota && saldoRef > 0) {
+    const rEst = (C_obs - firstC.saldoKCuota) / saldoRef;
+    if (rEst > 0 && rEst < 1.5) {
+      let bestF = 14, bestScore = Infinity;
+      [30, 14, 7, 1].forEach(fCand => {
+        const temEst = (Math.pow(1 + rEst, 30 / fCand) - 1) * 100;
+        if (temEst >= 1.5 && temEst <= 36.5) {
+          const distInt = Math.abs(temEst - Math.round(temEst));
+          const score = distInt + (temEst < 3 || temEst > 25 ? 0.4 : 0);
+          if (score < bestScore) { bestScore = score; bestF = fCand; }
+        }
+      });
+      if (bestScore < Infinity) return { plazo: N, frecuencia: bestF, nivelDeteccion: "N3-Tasa" };
+    }
+  }
+  // Nivel 4: heurística por número de cuotas
+  const fHeur = N >= 21 ? 1 : N >= 7 ? 7 : N === 6 ? 14 : 30;
+  return { plazo: N, frecuencia: fHeur, nivelDeteccion: "N4-Heurística" };
+};
+const unifyMasterFromExcelGrid19 = (gridRows, fechaCorteISO, overrides = {}) => {
+  const nonEmpty = gridRows.filter(r => !isRowEmpty19(r));
+  const mapCred = new Map();
+  const seenDedup = new Set();
+
+  nonEmpty.forEach((r, idx) => {
+    const credRaw = String(r.credito || "").trim() || `ROW-${idx + 1}`;
+    const nCuota = parseIntSafe19(r.nCuota);
+    const dedupKey = `${credRaw}__${nCuota}__${parseNum(r.saldoCuota)}`;
+    if (seenDedup.has(dedupKey)) return;
+    seenDedup.add(dedupKey);
+
+    if (!mapCred.has(credRaw)) {
+      const grpRaw = String(r.grupo || "").trim();
+      const esGrupal = grpRaw && !/^(-|INDIVIDUAL|NINGUNO|N\/A|NO)$/i.test(grpRaw);
+      mapCred.set(credRaw, {
+        key: credRaw,
+        cli: String(r.cli || "").trim(),
+        credito: credRaw,
+        cliente: String(r.cliente || "").trim() || "Cliente Sin Nombre",
+        telefono: String(r.telefono || "").replace(/\D/g, "").slice(-9),
+        direccion: String(r.direccion || "").trim(),
+        referencia: String(r.referencia || "").trim(),
+        desembolso: parseNum(r.desembolso),
+        saldoKCred: parseNum(r.saldoKCred),
+        plazoRaw: String(r.plazo || "").trim(),
+        cuotaOrig: parseNum(r.cuotaOrig),
+        grupo: esGrupal ? grpRaw : "",
+        tipo_credito: esGrupal ? "GRUPAL" : "INDIVIDUAL",
+        asesor: String(r.asesor || "").trim() || "SIN ASESOR",
+        cuotasReportadas: []
+      });
+    }
+    const item = mapCred.get(credRaw);
+    if (!item.desembolso && parseNum(r.desembolso) > 0) item.desembolso = parseNum(r.desembolso);
+    if (!item.saldoKCred && parseNum(r.saldoKCred) > 0) item.saldoKCred = parseNum(r.saldoKCred);
+    if (!item.cuotaOrig && parseNum(r.cuotaOrig) > 0) item.cuotaOrig = parseNum(r.cuotaOrig);
+    if (!item.telefono && r.telefono) item.telefono = String(r.telefono).replace(/\D/g, "").slice(-9);
+    item.cuotasReportadas.push({
+      nCuota,
+      atraso: parseIntSafe19(r.atraso),
+      saldoCuota: parseNum(r.saldoCuota),
+      saldoKCuota: parseNum(r.saldoKCuota),
+      moraCuota: parseNum(r.moraCuota)
+    });
+  });
+
+  const out = [];
+  mapCred.forEach(item => {
+    const ov = overrides[item.key] || {};
+    const sortedC = [...item.cuotasReportadas].sort((a, b) => a.nCuota - b.nCuota);
+    const cuotaRef = item.cuotaOrig > 0 ? item.cuotaOrig : (sortedC[0]?.saldoCuota || 0);
+    const det = detectarPlazoYFreq19(item.plazoRaw, sortedC, item.desembolso, cuotaRef, item.saldoKCred, ov);
+    const G = ov.diasGracia !== undefined ? (parseInt(ov.diasGracia, 10) || 0) : 0;
+    const invRate = resolverTasaInversa19(item.desembolso, det.plazo, det.frecuencia, G, cuotaRef);
+    const firstC = sortedC[0] || { nCuota: 1, atraso: 0 };
+    const fechaDesembolsoISO = resolverFechaDesembolsoInversa19(
+      fechaCorteISO, firstC.atraso, firstC.nCuota, det.frecuencia, G, item.desembolso, det.plazo, invRate.tem
+    );
+    const sim = simularCreditoCrediban({
+      monto: item.desembolso,
+      frecuencia: det.frecuencia,
+      nroCuotas: det.plazo,
+      tasaTEM: invRate.tem,
+      diasGracia: G,
+      fechaDesembolsoISO
+    });
+    const moraTotal = sortedC.reduce((s, c) => s + (c.moraCuota || 0), 0);
+    const atrasoMax = sortedC.reduce((m, c) => Math.max(m, c.atraso || 0), 0);
+    const saldoPendTotal = sortedC.reduce((s, c) => s + (c.saldoCuota || 0), 0);
+    out.push({
+      ...item,
+      plazo: det.plazo,
+      frecuencia: det.frecuencia,
+      diasGracia: G,
+      nivelDeteccion: det.nivelDeteccion,
+      cuotaRef,
+      tem: invRate.tem,
+      temExacto: invRate.exacto,
+      fechaDesembolsoISO,
+      cronograma: sim.cronograma || [],
+      moraTotal: Math.round(moraTotal * 100) / 100,
+      atrasoMax,
+      saldoPendTotal: Math.round(saldoPendTotal * 100) / 100,
+      cuotasReportadas: sortedC
+    });
+  });
+
+  return out.sort((a, b) => {
+    const c1 = a.asesor.localeCompare(b.asesor, "es");
+    if (c1 !== 0) return c1;
+    return a.cliente.localeCompare(b.cliente, "es");
+  });
+};
+const normalizarUsuarioSugerido19 = (asesorRaw, conocidos = []) => {
+  const rawNorm = quitarTildes(String(asesorRaw || "").trim()).toUpperCase().replace(/[^A-Z0-9.\s]/g, "");
+  if (!rawNorm) return "";
+  for (const c of conocidos) {
+    const cNom = quitarTildes(String(c.asesor || "")).toUpperCase();
+    const cUsu = quitarTildes(String(c.usuario || "")).toUpperCase();
+    if (cUsu === rawNorm || cNom === rawNorm) return String(c.usuario || "").toUpperCase();
+    const parts = rawNorm.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2 && cNom.includes(parts[0]) && cNom.includes(parts[1])) {
+      return String(c.usuario || "").toUpperCase();
+    }
+  }
+  const parts = rawNorm.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0]}.${parts[1]}`;
+  return parts[0] || "";
+};
+
 function App() {
   const [diaSistemaISO, setDiaSistemaISO] = React.useState(() => obtenerHoyISO());
   const hoyISO = diaSistemaISO;
@@ -841,15 +1191,31 @@ function App() {
       const raw = JSON.parse(localStorage.getItem(STORAGE_ACTIVIDAD_GLOBAL_KEY) || "null");
       if (Array.isArray(raw) && raw.length > 0) return raw;
     } catch {}
-    return construirActividadDemoGlobal(obtenerHoyISO());
+    return construirActividadInicial(obtenerHoyISO());
   });
   const [actModoPeriodo, setActModoPeriodo] = React.useState("DIA"); // "DIA" | "7D" | "MES"
   const [actFechaFiltro, setActFechaFiltro] = React.useState(() => obtenerHoyISO());
   const [actSedeFiltro, setActSedeFiltro] = React.useState("TODAS");
   const [actAsesorFiltro, setActAsesorFiltro] = React.useState("TODOS");
   const [actTipoFiltro, setActTipoFiltro] = React.useState("TODAS");
-  const [carteraSedes, setCarteraSedes] = React.useState(() => DEMO_ADMIN_CARTERA_SEDE(hoyISO));
+  const [carteraSedes, setCarteraSedes] = React.useState(() => CARTERA_SEDES_INICIAL(hoyISO));
   const [gerSubTab, setGerSubTab] = React.useState("INTERESES");
+  // Estados Carga 19 Columnas + Reset Cifrado (Exclusivo Gerencia)
+  const [invGridRows, setInvGridRows] = React.useState(() => createEmptyGrid19(60));
+  const [invSubTab, setInvSubTab] = React.useState("EXCEL"); // "EXCEL" | "PANEL"
+  const [invBatchHistory, setInvBatchHistory] = React.useState([]);
+  const [invColumnWarning, setInvColumnWarning] = React.useState(null);
+  const [invPasteFeedback, setInvPasteFeedback] = React.useState(null);
+  const [invOverrides, setInvOverrides] = React.useState({});
+  const [invAsesorDelete, setInvAsesorDelete] = React.useState("");
+  const [invDetailKey, setInvDetailKey] = React.useState(null);
+  const [invSearch, setInvSearch] = React.useState("");
+  const [invAsesorFilter, setInvAsesorFilter] = React.useState("TODOS");
+  const [invFreqFilter, setInvFreqFilter] = React.useState("TODAS");
+  const [invFechaCorte, setInvFechaCorte] = React.useState(() => obtenerHoyISO());
+  const [invSedeDest, setInvSedeDest] = React.useState("HUACHO");
+  const [invAsesorMap, setInvAsesorMap] = React.useState({});
+  const [invSubiendo, setInvSubiendo] = React.useState({ activo: false, actual: 0, total: 0, asesorActual: "", log: [] });
   const [gerSedeFiltro, setGerSedeFiltro] = React.useState("TODAS");
   const [gerAsesorDetalle, setGerAsesorDetalle] = React.useState("TODOS");
   const [modalProyectar, setModalProyectar] = React.useState(null);
@@ -864,6 +1230,18 @@ function App() {
   const [mostrarMetaAsesor, setMostrarMetaAsesor] = React.useState(() => {
     try { const g = JSON.parse(localStorage.getItem(STORAGE_GERENCIA_METAS_KEY) || "{}"); return g.mostrarMetaAsesor !== undefined ? Boolean(g.mostrarMetaAsesor) : true; } catch { return true; }
   });
+  const [feriadosCatalogo, setFeriadosCatalogo] = React.useState(() => {
+    try {
+      const g = JSON.parse(localStorage.getItem(STORAGE_GERENCIA_METAS_KEY) || "{}");
+      if (g.feriadosCatalogo && typeof g.feriadosCatalogo === "object") {
+        setFeriadosActivosGlobal(g.feriadosCatalogo);
+        return g.feriadosCatalogo;
+      }
+    } catch {}
+    return { ...FERIADOS_PERU_CATALOGO };
+  });
+  const [nuevoFerFecha, setNuevoFerFecha] = React.useState("");
+  const [nuevoFerNombre, setNuevoFerNombre] = React.useState("");
   const [reglasActividadGerencia, setReglasActividadGerencia] = React.useState(() => {
     const def = { minLlamadasDia: 5, minMensajesDia: 10, minCoberturaPct: 80, contarParalelas: "CLIENTE_UNICO" };
     try { const g = JSON.parse(localStorage.getItem(STORAGE_GERENCIA_METAS_KEY) || "{}"); return g.reglasActividadGerencia ? { ...def, ...g.reglasActividadGerencia } : def; } catch { return def; }
@@ -982,11 +1360,35 @@ function App() {
     document.documentElement.classList.toggle("dark", darkMode);
   }, [darkMode]);
 
+  const metasSyncTimerRef = React.useRef(null);
+  const metasLoadedFromServerRef = React.useRef(false);
   React.useEffect(() => {
+    setFeriadosActivosGlobal(feriadosCatalogo);
+    const objMetas = { metasAgencia, metasAsesor, mostrarMetaAsesor, reglasActividadGerencia, feriadosCatalogo };
     try {
-      localStorage.setItem(STORAGE_GERENCIA_METAS_KEY, JSON.stringify({ metasAgencia, metasAsesor, mostrarMetaAsesor, reglasActividadGerencia }));
+      localStorage.setItem(STORAGE_GERENCIA_METAS_KEY, JSON.stringify(objMetas));
     } catch {}
-  }, [metasAgencia, metasAsesor, mostrarMetaAsesor, reglasActividadGerencia]);
+    if (!GAS_BOVEDA_URL || !session || session.isDemo || String(session.usuario?.rol || "").toUpperCase() !== "GERENTE") return;
+    if (!metasLoadedFromServerRef.current) return;
+    if (metasSyncTimerRef.current) clearTimeout(metasSyncTimerRef.current);
+    metasSyncTimerRef.current = setTimeout(async () => {
+      try {
+        const secreto = session.usuario.vaultToken || session.usuario.passHash || "CB2026";
+        const cifrado = await cifrarPayloadAES(objMetas, secreto);
+        await fetch(GAS_BOVEDA_URL, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "saveMetas",
+            appKey: BOVEDA_APP_KEY,
+            rol: session.usuario.rol,
+            usuario: session.usuario.usuario,
+            payloadCifrado: cifrado
+          })
+        });
+      } catch {}
+    }, 2500);
+  }, [session, metasAgencia, metasAsesor, mostrarMetaAsesor, reglasActividadGerencia, feriadosCatalogo]);
 
   React.useEffect(() => {
     try { localStorage.setItem(STORAGE_ACTIVIDAD_GLOBAL_KEY, JSON.stringify(actividadGlobal.slice(0, 600))); } catch {}
@@ -1062,6 +1464,26 @@ function App() {
           setActividadGlobal(ja.eventos);
         }
       }
+      // Cargar metas y reglas de actividad sincronizadas por Gerencia
+      try {
+        const rm = await fetch(`${GAS_BOVEDA_URL}?action=loadMetas&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}`, { method: "GET", redirect: "follow" });
+        const jm = JSON.parse(await rm.text());
+        if (jm?.status === "ok" && jm.payloadCifrado) {
+          const secretoM = usuarioObj.vaultToken || usuarioObj.passHash || "CB2026";
+          const decM = await descifrarPayloadAES(jm.payloadCifrado, secretoM);
+          if (decM && typeof decM === "object") {
+            if (decM.metasAgencia) setMetasAgencia(decM.metasAgencia);
+            if (decM.metasAsesor) setMetasAsesor(decM.metasAsesor);
+            if (decM.mostrarMetaAsesor !== undefined) setMostrarMetaAsesor(Boolean(decM.mostrarMetaAsesor));
+            if (decM.reglasActividadGerencia) setReglasActividadGerencia(prev => ({ ...prev, ...decM.reglasActividadGerencia }));
+            if (decM.feriadosCatalogo && typeof decM.feriadosCatalogo === "object") {
+              setFeriadosActivosGlobal(decM.feriadosCatalogo);
+              setFeriadosCatalogo(decM.feriadosCatalogo);
+            }
+          }
+        }
+      } catch {}
+      metasLoadedFromServerRef.current = true;
     } catch {}
   };
 
@@ -1098,7 +1520,7 @@ function App() {
         if (saved.prefs.cargoPersonalizado) setCargoPersonalizado(saved.prefs.cargoPersonalizado);
       }
     } else if (esDemo) {
-      const demo = construirDatosDemo(hoyISO);
+      const demo = construirDatosIniciales(hoyISO);
       setCuotas(demo.cuotas);
       setClientes(demo.clientes);
       setCancelados(demo.cancelados);
@@ -1176,9 +1598,14 @@ function App() {
             syncTimerRef.current = setTimeout(() => enviarNubeConReintento(intento + 1), jitter);
             return;
           }
-          if (j?.status === "ok" || j?.status === "stale") {
+          if (j?.status === "ok") {
             lastSyncedHashRef.current = payloadHash;
             setSyncEstado("NUBE_OK");
+          } else if (j?.status === "stale") {
+            lastSyncedHashRef.current = "";
+            setSyncEstado("SINCRONIZANDO");
+            cargarBovedaDesdeNube(session.usuario);
+            notify("🔄 Cartera actualizada desde el servidor");
           } else {
             setSyncEstado("OFFLINE");
           }
@@ -1203,7 +1630,7 @@ function App() {
       const resp = await fetch(loginEndpoint, { method: "GET", redirect: "follow" });
       const json = JSON.parse(await resp.text());
       const estadoUsrResp = String(json?.usuario?.estado || json?.usuario?.ESTADO || json?.estado || "").trim().toUpperCase();
-      if (json?.code === "INHABILITADO" || estadoUsrResp === "INHABILITADO" || /inhabilitad/i.test(String(json?.message || ""))) {
+      if (json?.code === "INHABILITADO" || ["INHABILITADO", "DESHABILITADO", "INACTIVO"].includes(estadoUsrResp) || /inhabilitad|deshabilitad|inactivo/i.test(String(json?.message || ""))) {
         try {
           const cache = JSON.parse(localStorage.getItem(STORAGE_AUTH_KEY) || "{}");
           delete cache[usrClean];
@@ -1870,6 +2297,77 @@ function App() {
 
 
   // ==================== PANTALLA DE LOGIN ====================
+  // Memo y efectos del módulo 19 Columnas (siempre antes del return temprano)
+  const invParsed = React.useMemo(
+    () => unifyMasterFromExcelGrid19(invGridRows, invFechaCorte, invOverrides),
+    [invGridRows, invFechaCorte, invOverrides]
+  );
+  const invAsesoresResumen = React.useMemo(() => {
+    const map = new Map();
+    invParsed.forEach(c => {
+      if (!map.has(c.asesor)) {
+        map.set(c.asesor, { asesor: c.asesor, creditos: [], montoDesembolso: 0, moraTotal: 0 });
+      }
+      const g = map.get(c.asesor);
+      g.creditos.push(c);
+      g.montoDesembolso += c.desembolso || 0;
+      g.moraTotal += c.moraTotal || 0;
+    });
+    return Array.from(map.values()).sort((a, b) => a.asesor.localeCompare(b.asesor, "es"));
+  }, [invParsed]);
+
+  React.useEffect(() => {
+    if (!invAsesoresResumen.length) return;
+    const conocidos = Object.values(carteraSedes || {}).flat();
+    setInvAsesorMap(prev => {
+      let changed = false;
+      const next = { ...prev };
+      invAsesoresResumen.forEach(a => {
+        if (!next[a.asesor]) {
+          next[a.asesor] = {
+            usuario: normalizarUsuarioSugerido19(a.asesor, conocidos),
+            incluir: true
+          };
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [invAsesoresResumen, carteraSedes]);
+
+  const insertarFilasPegadas19 = React.useCallback((rawText, origen = "Pegado") => {
+    const parsedRows = convertPastedTextToExcelRows19(rawText);
+    if (!parsedRows.length) {
+      setInvPasteFeedback({ tipo: "err", msg: "No se detectaron filas válidas de 19 columnas." });
+      return;
+    }
+    setInvGridRows(prev => {
+      const existing = prev.filter(r => !isRowEmpty19(r));
+      setInvBatchHistory(h => [...h.slice(-9), prev]);
+      const combined = padGrid19([...existing, ...parsedRows], 60);
+      setInvColumnWarning(auditGridColumns19(combined));
+      return combined;
+    });
+    setInvPasteFeedback({ tipo: "ok", msg: `✅ ${origen}: +${parsedRows.length} filas agregadas.` });
+  }, []);
+
+  React.useEffect(() => {
+    const isGer = session && String(session.usuario?.rol || "").toUpperCase() === "GERENTE";
+    if (!isGer || tab !== "gerencia" || gerSubTab !== "CARGA19" || invDetailKey) return;
+    const onPaste = e => {
+      const tag = String(e.target?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+        if (!e.target.dataset || e.target.dataset.grid19 !== "1") return;
+      }
+      const txt = e.clipboardData?.getData("text");
+      if (!txt || (!txt.includes("\t") && !txt.includes("\n"))) return;
+      e.preventDefault();
+      insertarFilasPegadas19(txt, "Ctrl+V");
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [session, tab, gerSubTab, invDetailKey, insertarFilasPegadas19]);
+
   if (!session) {
     return React.createElement("div", { className: "min-h-screen vault-bg flex items-center justify-center p-4" },
       React.createElement("div", { className: "bg-white/95 dark:bg-slate-900 backdrop-blur-xl w-full max-w-md rounded-3xl shadow-2xl overflow-hidden border border-white/20 animate-fade-in" },
@@ -2766,10 +3264,11 @@ function App() {
           }
         });
 
-        const ejecutarTrasladoGerencia = () => {
+        const ejecutarTrasladoGerencia = async () => {
           if (!trasSelIds.length) return notify("⚠️ Selecciona al menos un cliente para trasladar");
           if (trasOrigen === trasDestino) return notify("⚠️ El asesor destino debe ser diferente al asesor origen");
           const cuotasAMover = (objOrigen?.cuotas || []).filter(q => trasSelIds.includes(q.cliente_id));
+          const objDestino = todosAsesoresObj.find(a => a.asesor === trasDestino);
           setCarteraSedes(prev => {
             const next = {};
             Object.entries(prev).forEach(([sNom, list]) => {
@@ -2785,7 +3284,44 @@ function App() {
             });
             return next;
           });
-          notify(`🔄 ${trasSelIds.length} cliente(s) trasladados de ${trasOrigen} a ${trasDestino}`);
+          // Sincronizar ambas bóvedas cifradas en el servidor (saveVaultAdmin)
+          if (GAS_BOVEDA_URL && objOrigen?.usuario && objDestino?.usuario) {
+            try {
+              const secreto = session.usuario.vaultToken || session.usuario.passHash || "CB2026";
+              const cargarDec = async (usu) => {
+                const r = await fetch(`${GAS_BOVEDA_URL}?action=loadVault&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&usuario=${encodeURIComponent(usu)}`, { method: "GET", redirect: "follow" });
+                const j = JSON.parse(await r.text());
+                return (j?.status === "ok" && j.vault?.payloadCifrado) ? await descifrarPayloadAES(j.vault.payloadCifrado, secreto) : null;
+              };
+              const [vOrig, vDest] = await Promise.all([cargarDec(objOrigen.usuario), cargarDec(objDestino.usuario)]);
+              const verNow = Date.now() + 5000;
+              const cliMover = (vOrig?.clientes || []).filter(c => trasSelIds.includes(c.cliente_id));
+              const nuevoOrig = {
+                ...(vOrig || { diaSistemaISO: hoyISO, cancelados: [], pagosLog: [], plantillas: PLANTILLAS_DEFECTO, asesorAcciones: {}, actividadLog: [], custodiaMap: {}, aporteUsadoCredMap: {}, prefs: {} }),
+                cuotas: (vOrig?.cuotas || objOrigen.cuotas || []).filter(q => !trasSelIds.includes(q.cliente_id)),
+                clientes: (vOrig?.clientes || []).filter(c => !trasSelIds.includes(c.cliente_id)),
+                versionTs: verNow
+              };
+              const idsDest = new Set((vDest?.clientes || []).map(c => c.cliente_id));
+              const nuevoDest = {
+                ...(vDest || { diaSistemaISO: hoyISO, cancelados: [], pagosLog: [], plantillas: PLANTILLAS_DEFECTO, asesorAcciones: {}, actividadLog: [], custodiaMap: {}, aporteUsadoCredMap: {}, prefs: {} }),
+                cuotas: [...cuotasAMover, ...(vDest?.cuotas || objDestino.cuotas || [])],
+                clientes: [...cliMover.filter(c => !idsDest.has(c.cliente_id)), ...(vDest?.clientes || [])],
+                versionTs: verNow
+              };
+              const [cifOrig, cifDest] = await Promise.all([cifrarPayloadAES(nuevoOrig, secreto), cifrarPayloadAES(nuevoDest, secreto)]);
+              await fetch(GAS_BOVEDA_URL, {
+                method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
+                body: JSON.stringify({ action: "saveVaultAdmin", appKey: BOVEDA_APP_KEY, rol: session.usuario.rol, ejecutadoPor: session.usuario.usuario, usuario: objOrigen.usuario, nombreAsesor: objOrigen.asesor, sede: objOrigen.sede, diaSistema: hoyISO, versionTs: verNow, payloadCifrado: cifOrig })
+              });
+              await new Promise(res => setTimeout(res, 400));
+              await fetch(GAS_BOVEDA_URL, {
+                method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
+                body: JSON.stringify({ action: "saveVaultAdmin", appKey: BOVEDA_APP_KEY, rol: session.usuario.rol, ejecutadoPor: session.usuario.usuario, usuario: objDestino.usuario, nombreAsesor: objDestino.asesor, sede: objDestino.sede, diaSistema: hoyISO, versionTs: verNow, payloadCifrado: cifDest })
+              });
+            } catch {}
+          }
+          notify(`🔄 ${trasSelIds.length} cliente(s) trasladados y sincronizados de ${trasOrigen} a ${trasDestino}`);
           setTrasSelIds([]);
         };
 
@@ -2800,7 +3336,9 @@ function App() {
               React.createElement("button", { type: "button", onClick: () => setGerSubTab("METAS"), className: `px-3 py-2 rounded-xl ${gerSubTab === "METAS" ? "bg-emerald-500 text-white" : "text-emerald-100"}` }, "🎯 Metas y Desempeño"),
               React.createElement("button", { type: "button", onClick: () => setGerSubTab("INTERESES"), className: `px-3 py-2 rounded-xl ${gerSubTab === "INTERESES" ? "bg-blue-500 text-white" : "text-emerald-100"}` }, "📊 Intereses por Asesor"),
               React.createElement("button", { type: "button", onClick: () => setGerSubTab("TASAS"), className: `px-3 py-2 rounded-xl ${gerSubTab === "TASAS" ? "bg-[#59B447] text-white" : "text-emerald-100"}` }, "📈 Tasas por Cliente"),
-              React.createElement("button", { type: "button", onClick: () => setGerSubTab("TRASLADO"), className: `px-3 py-2 rounded-xl ${gerSubTab === "TRASLADO" ? "bg-amber-400 text-slate-950" : "text-emerald-100"}` }, "🔄 Trasladar Clientes")
+              React.createElement("button", { type: "button", onClick: () => setGerSubTab("TRASLADO"), className: `px-3 py-2 rounded-xl ${gerSubTab === "TRASLADO" ? "bg-amber-400 text-slate-950" : "text-emerald-100"}` }, "🔄 Trasladar Clientes"),
+              React.createElement("button", { type: "button", onClick: () => setGerSubTab("CARGA19"), className: `px-3 py-2 rounded-xl ${gerSubTab === "CARGA19" ? "bg-violet-500 text-white" : "text-emerald-100"}` }, "📥 Carga 19 Cols"),
+              React.createElement("button", { type: "button", onClick: () => setGerSubTab("FERIADOS"), className: `px-3 py-2 rounded-xl ${gerSubTab === "FERIADOS" ? "bg-rose-500 text-white" : "text-emerald-100"}` }, "📅 Feriados")
             )
           ),
 
@@ -3355,7 +3893,714 @@ function App() {
                   })
             ),
             React.createElement("button", { type: "button", onClick: ejecutarTrasladoGerencia, className: "w-full py-3 rounded-2xl crediban-btn-primary text-white text-xs font-black uppercase" }, "🔄 Trasladar Seleccionados (", trasSelIds.length, ") a ", trasDestino)
-          )
+          ),
+
+          gerSubTab === "FERIADOS" && (() => {
+            const listaFeriados = Object.entries(feriadosCatalogo || {})
+              .sort((a, b) => a[0].localeCompare(b[0]));
+
+            const agregarFeriadoGerencia = e => {
+              e.preventDefault();
+              if (!nuevoFerFecha || !/^\d{4}-\d{2}-\d{2}$/.test(nuevoFerFecha)) {
+                return notify("⚠️ Selecciona una fecha válida.");
+              }
+              const mmdd = nuevoFerFecha.slice(5, 10);
+              const desc = String(nuevoFerNombre || "").trim() || "Feriado Institucional";
+              setFeriadosCatalogo(prev => ({ ...prev, [mmdd]: desc }));
+              setNuevoFerFecha("");
+              setNuevoFerNombre("");
+              notify(`📅 Feriado ${mmdd.slice(3, 5)}/${mmdd.slice(0, 2)} (${desc}) guardado y sincronizado.`);
+            };
+
+            const eliminarFeriadoGerencia = mmdd => {
+              setFeriadosCatalogo(prev => {
+                const next = { ...prev };
+                delete next[mmdd];
+                return next;
+              });
+              notify(`🗑️ Feriado ${mmdd.slice(3, 5)}/${mmdd.slice(0, 2)} eliminado.`);
+            };
+
+            const restaurarFeriadosPeru = () => {
+              setFeriadosCatalogo({ ...FERIADOS_PERU_CATALOGO });
+              notify("↺ Feriados oficiales de Perú restaurados.");
+            };
+
+            return React.createElement("div", { className: "space-y-4 animate-fade-in" },
+              React.createElement("div", { className: "card-executive rounded-2xl p-4 sm:p-5 space-y-4" },
+                React.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2" },
+                  React.createElement("div", null,
+                    React.createElement("h3", { className: "text-sm font-black" }, `📅 Gestión de Días Feriados (${listaFeriados.length} activos)`),
+                    React.createElement("p", { className: "text-[11px] text-slate-500" }, "Los créditos diarios saltan automáticamente sábados, domingos y los feriados listados aquí. Los cambios se sincronizan cifrados al servidor para todas las sedes.")
+                  ),
+                  React.createElement("button", {
+                    type: "button",
+                    onClick: restaurarFeriadosPeru,
+                    className: "px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-black hover:bg-slate-200"
+                  }, "↺ Restaurar Feriados Perú")
+                ),
+
+                React.createElement("form", { onSubmit: agregarFeriadoGerencia, className: "grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-emerald-50/50 dark:bg-emerald-950/20 p-3.5 rounded-2xl border border-emerald-200 dark:border-emerald-800" },
+                  React.createElement("div", { className: "space-y-1" },
+                    React.createElement("label", { className: "text-[10px] font-black uppercase text-slate-500" }, "Fecha (Día / Mes)"),
+                    React.createElement("input", {
+                      type: "date",
+                      value: nuevoFerFecha,
+                      onChange: e => setNuevoFerFecha(e.target.value),
+                      className: "w-full border rounded-xl px-3 py-2 text-xs font-black bg-white dark:bg-slate-900"
+                    })
+                  ),
+                  React.createElement("div", { className: "space-y-1" },
+                    React.createElement("label", { className: "text-[10px] font-black uppercase text-slate-500" }, "Descripción del Feriado"),
+                    React.createElement("input", {
+                      type: "text",
+                      value: nuevoFerNombre,
+                      onChange: e => setNuevoFerNombre(e.target.value),
+                      placeholder: "Ej. Jueves Santo / Feriado Local",
+                      className: "w-full border rounded-xl px-3 py-2 text-xs font-bold bg-white dark:bg-slate-900"
+                    })
+                  ),
+                  React.createElement("div", { className: "flex items-end" },
+                    React.createElement("button", {
+                      type: "submit",
+                      className: "w-full py-2.5 rounded-xl crediban-btn-primary text-white text-xs font-black uppercase"
+                    }, "+ Agregar / Actualizar Feriado")
+                  )
+                ),
+
+                React.createElement("div", { className: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5" },
+                  listaFeriados.map(([mmdd, nombre]) => {
+                    const [mm, dd] = mmdd.split("-");
+                    const mesNom = MESES_NOMBRES_ES[Math.max(0, Number(mm) - 1)] || mm;
+                    return React.createElement("div", {
+                      key: mmdd,
+                      className: "flex items-center justify-between gap-2 p-3 rounded-2xl border bg-white dark:bg-slate-900 dark:border-slate-700"
+                    },
+                      React.createElement("div", { className: "flex items-center gap-2.5 min-w-0 flex-1" },
+                        React.createElement("div", { className: "px-2.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-center shrink-0 border border-rose-200 dark:border-rose-800" },
+                          React.createElement("div", { className: "text-xs font-black leading-none" }, dd),
+                          React.createElement("div", { className: "text-[9px] font-black uppercase mt-0.5" }, mesNom.slice(0, 3))
+                        ),
+                        React.createElement("input", {
+                          value: nombre,
+                          onChange: e => {
+                            const v = e.target.value;
+                            setFeriadosCatalogo(prev => ({ ...prev, [mmdd]: v }));
+                          },
+                          className: "w-full bg-transparent text-xs font-extrabold focus:outline-none focus:bg-slate-50 dark:focus:bg-slate-800 px-1.5 py-1 rounded-lg"
+                        })
+                      ),
+                      React.createElement("button", {
+                        type: "button",
+                        onClick: () => eliminarFeriadoGerencia(mmdd),
+                        title: "Quitar feriado",
+                        className: "px-2 py-1.5 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100 text-xs font-black shrink-0"
+                      }, "🗑️")
+                    );
+                  })
+                )
+              )
+            );
+          })(),
+
+          gerSubTab === "CARGA19" && (() => {
+            const filasConDatos = invGridRows.filter(r => !isRowEmpty19(r)).length;
+            const totalDesembolsado = invParsed.reduce((s, c) => s + (c.desembolso || 0), 0);
+            const totalSaldoK = invParsed.reduce((s, c) => s + (c.saldoKCred || 0), 0);
+            const totalMora = invParsed.reduce((s, c) => s + (c.moraTotal || 0), 0);
+            const temProm = invParsed.length
+              ? Math.round((invParsed.reduce((s, c) => s + (c.tem || 0), 0) / invParsed.length) * 100) / 100
+              : 0;
+            const seleccionados = invAsesoresResumen.filter(a => invAsesorMap[a.asesor]?.incluir !== false);
+
+            const filteredParsed = invParsed.filter(c => {
+              if (invAsesorFilter !== "TODOS" && c.asesor !== invAsesorFilter) return false;
+              if (invFreqFilter !== "TODAS" && String(c.frecuencia) !== invFreqFilter) return false;
+              if (invSearch.trim()) {
+                const q = quitarTildes(invSearch.trim()).toLowerCase();
+                const hay = quitarTildes(`${c.cliente} ${c.credito} ${c.asesor} ${c.grupo}`).toLowerCase();
+                if (!hay.includes(q)) return false;
+              }
+              return true;
+            });
+
+            const detailItem = invDetailKey ? invParsed.find(x => x.key === invDetailKey) : null;
+
+            const handleUploadFile19 = e => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              const reader = new FileReader();
+              reader.onload = ev => insertarFilasPegadas19(String(ev.target?.result || ""), file.name);
+              reader.readAsText(file, "UTF-8");
+              e.target.value = "";
+            };
+
+            const handleUndo19 = () => {
+              if (!invBatchHistory.length) return;
+              const last = invBatchHistory[invBatchHistory.length - 1];
+              setInvBatchHistory(h => h.slice(0, -1));
+              setInvGridRows(last);
+              setInvColumnWarning(auditGridColumns19(last));
+              setInvPasteFeedback({ tipo: "ok", msg: "↩️ Último bloque deshecho." });
+            };
+
+            const handleEliminarAsesorBloque = () => {
+              if (!invAsesorDelete) return;
+              setInvBatchHistory(h => [...h.slice(-9), invGridRows]);
+              const next = padGrid19(invGridRows.filter(r => String(r.asesor || "").trim() !== invAsesorDelete), 60);
+              setInvGridRows(next);
+              setInvAsesorDelete("");
+              setInvPasteFeedback({ tipo: "ok", msg: `🗑️ Se retiró el bloque de ${invAsesorDelete}.` });
+            };
+
+            const handleLimpiarTodo19 = () => {
+              setInvBatchHistory(h => [...h.slice(-9), invGridRows]);
+              setInvGridRows(createEmptyGrid19(60));
+              setInvOverrides({});
+              setInvAsesorMap({});
+              setInvColumnWarning(null);
+              setInvPasteFeedback({ tipo: "ok", msg: "🗑️ Hoja limpiada." });
+            };
+
+            const construirCarteraAsesor19 = (creditosAsesor, clientesPrev = []) => {
+              const cumplePorNombre = {};
+              (clientesPrev || []).forEach(cli => {
+                const k = quitarTildes(String(cli.nombre || "")).toUpperCase().trim();
+                if (k && cli.fecha_cumpleanos) cumplePorNombre[k] = cli.fecha_cumpleanos;
+              });
+              const clientesMap = new Map();
+              const cuotasOut = [];
+              creditosAsesor.forEach(cred => {
+                const nomNorm = quitarTildes(cred.cliente).toUpperCase().trim();
+                const cliId = cred.cli ? `CLI-${cred.cli}` : `CLI-${nomNorm.replace(/[^A-Z0-9]/g, "").slice(0, 14)}`;
+                if (!clientesMap.has(cliId)) {
+                  clientesMap.set(cliId, {
+                    cliente_id: cliId,
+                    nombre: cred.cliente,
+                    telefono_real: cred.telefono || "",
+                    celular_enmascarado: maskPhone(cred.telefono || ""),
+                    tipo_credito: cred.tipo_credito,
+                    fecha_cumpleanos: cumplePorNombre[nomNorm] || ""
+                  });
+                }
+                const repByNro = {};
+                let minRepNro = cred.plazo + 1;
+                cred.cuotasReportadas.forEach(rc => {
+                  if (rc.nCuota > 0) {
+                    repByNro[rc.nCuota] = rc;
+                    if (rc.nCuota < minRepNro) minRepNro = rc.nCuota;
+                  }
+                });
+                const pagadasEstimadas = Math.max(0, minRepNro - 1);
+                const pctAv = cred.plazo > 0 ? Math.round((pagadasEstimadas / cred.plazo) * 100) : 0;
+                const credId = `CRED-${cred.credito}`;
+                const apBase = Math.round((cred.desembolso * 0.1) * 100) / 100;
+
+                const crono = (cred.cronograma && cred.cronograma.length)
+                  ? cred.cronograma
+                  : cred.cuotasReportadas.map(rc => ({
+                      nro: rc.nCuota || 1,
+                      fechaISO: addDaysISO(invFechaCorte, -(rc.atraso || 0)),
+                      cuota: cred.cuotaRef || rc.saldoCuota
+                    }));
+
+                crono.forEach(c => {
+                  const rep = repByNro[c.nro];
+                  let estado = "PENDIENTE";
+                  let saldo = c.cuota;
+                  let mora = 0;
+                  if (c.nro < minRepNro) {
+                    estado = "PAGADO";
+                    saldo = 0;
+                    mora = 0;
+                  } else if (rep) {
+                    saldo = rep.saldoCuota > 0 ? rep.saldoCuota : c.cuota;
+                    mora = rep.moraCuota || 0;
+                    estado = (rep.atraso > 0 || c.fechaISO < invFechaCorte) ? "EN_MORA" : "PENDIENTE";
+                  } else if (c.fechaISO < invFechaCorte) {
+                    estado = "EN_MORA";
+                  }
+                  cuotasOut.push({
+                    cuota_id: `Q-${credId}-${c.nro}`,
+                    credito_id: credId,
+                    tipo_credito: cred.tipo_credito,
+                    cliente_id: cliId,
+                    cliente_nombre: cred.cliente,
+                    telefono_real: cred.telefono || "",
+                    celular_enmascarado: maskPhone(cred.telefono || ""),
+                    numero_cuota: c.nro,
+                    total_cuotas: cred.plazo,
+                    fecha_vencimiento: c.fechaISO,
+                    fecha_desembolso: cred.fechaDesembolsoISO,
+                    monto_cuota: c.cuota,
+                    saldo_cuota: saldo,
+                    mora_acumulada: mora,
+                    estado,
+                    ...(estado === "PAGADO" ? { fecha_pago_ejecutado: c.fechaISO } : {}),
+                    porcentaje_avance: pctAv,
+                    frecuencia: cred.frecuencia,
+                    credito_anterior: {
+                      tipo_credito: cred.tipo_credito,
+                      monto: cred.desembolso,
+                      tasa_tem: cred.tem,
+                      frecuencia: cred.frecuencia,
+                      dias_gracia: cred.diasGracia || 0,
+                      cuotas: cred.plazo,
+                      aporte_anterior: apBase
+                    }
+                  });
+                });
+              });
+              return { clientes: Array.from(clientesMap.values()), cuotas: cuotasOut };
+            };
+
+            const ejecutarCargaCifrada19 = async () => {
+              if (!GAS_BOVEDA_URL) return notify("⚠️ Servidor no configurado.");
+              const lista = invAsesoresResumen.filter(a => invAsesorMap[a.asesor]?.incluir !== false);
+              if (!lista.length) return notify("⚠️ Selecciona al menos un asesor para subir.");
+              const invalidos = lista.filter(a => !String(invAsesorMap[a.asesor]?.usuario || "").trim());
+              if (invalidos.length) return notify(`⚠️ Completa el USUARIO oficial de: ${invalidos.map(x => x.asesor).join(", ")}`);
+
+              setInvSubiendo({ activo: true, actual: 0, total: lista.length, asesorActual: "", log: [] });
+              const secreto = session.usuario.vaultToken || session.usuario.passHash || "CB2026";
+              const logs = [];
+
+              for (let i = 0; i < lista.length; i++) {
+                const item = lista[i];
+                const usuOficial = String(invAsesorMap[item.asesor].usuario || "").trim().toUpperCase();
+                setInvSubiendo({ activo: true, actual: i + 1, total: lista.length, asesorActual: `${item.asesor} (${usuOficial})`, log: [...logs] });
+
+                try {
+                  // 1. Descargar bóveda existente para preservar Custodia, Aporte 10%, cumpleaños, plantillas y preferencias
+                  let prevVault = null;
+                  try {
+                    const rLoad = await fetch(`${GAS_BOVEDA_URL}?action=loadVault&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&usuario=${encodeURIComponent(usuOficial)}`, { method: "GET", redirect: "follow" });
+                    const jLoad = JSON.parse(await rLoad.text());
+                    if (jLoad?.status === "ok" && jLoad.vault?.payloadCifrado) {
+                      prevVault = await descifrarPayloadAES(jLoad.vault.payloadCifrado, secreto);
+                    }
+                  } catch {}
+
+                  const { clientes: nuevosCli, cuotas: nuevasCuo } = construirCarteraAsesor19(item.creditos, prevVault?.clientes || []);
+                  const verNow = Date.now() + 5000;
+                  const payloadAsesor = {
+                    diaSistemaISO: invFechaCorte,
+                    cuotas: nuevasCuo,
+                    clientes: nuevosCli,
+                    cancelados: Array.isArray(prevVault?.cancelados) ? prevVault.cancelados : [],
+                    pagosLog: Array.isArray(prevVault?.pagosLog) ? prevVault.pagosLog : [],
+                    plantillas: prevVault?.plantillas || PLANTILLAS_DEFECTO,
+                    asesorAcciones: prevVault?.asesorAcciones || {},
+                    actividadLog: Array.isArray(prevVault?.actividadLog) ? prevVault.actividadLog : [],
+                    custodiaMap: prevVault?.custodiaMap || {},
+                    aporteUsadoCredMap: prevVault?.aporteUsadoCredMap || {},
+                    prefs: prevVault?.prefs || {},
+                    versionTs: verNow
+                  };
+
+                  const cifrado = await cifrarPayloadAES(payloadAsesor, secreto);
+                  const rSave = await fetch(GAS_BOVEDA_URL, {
+                    method: "POST",
+                    headers: { "Content-Type": "text/plain;charset=utf-8" },
+                    body: JSON.stringify({
+                      action: "saveVaultAdmin",
+                      appKey: BOVEDA_APP_KEY,
+                      rol: session.usuario.rol,
+                      ejecutadoPor: session.usuario.usuario,
+                      usuario: usuOficial,
+                      nombreAsesor: item.asesor,
+                      sede: invSedeDest,
+                      diaSistema: invFechaCorte,
+                      versionTs: verNow,
+                      payloadCifrado: cifrado
+                    })
+                  });
+                  const jSave = JSON.parse(await rSave.text());
+                  if (jSave?.status === "ok") {
+                    const preservado = prevVault ? "Custodia, Aporte 10%, cumpleaños y plantillas preservados" : "Carga inicial cifrada";
+                    logs.push({ ok: true, msg: `✅ ${usuOficial} (${item.creditos.length} créd.) — ${preservado}` });
+                    // Actualizar carteraSedes en memoria para supervisión inmediata
+                    setCarteraSedes(prev => {
+                      const sedeKey = quitarTildes(invSedeDest || "HUACHO").toUpperCase();
+                      const arr = Array.isArray(prev[sedeKey]) ? [...prev[sedeKey]] : [];
+                      const idxEx = arr.findIndex(x => String(x.usuario || "").toUpperCase() === usuOficial);
+                      const entry = { asesor: item.asesor, usuario: usuOficial, cuotas: nuevasCuo };
+                      if (idxEx >= 0) arr[idxEx] = entry; else arr.push(entry);
+                      return { ...prev, [sedeKey]: arr };
+                    });
+                  } else {
+                    logs.push({ ok: false, msg: `❌ ${usuOficial}: ${jSave?.message || "Error al guardar en servidor"}` });
+                  }
+                } catch (err) {
+                  logs.push({ ok: false, msg: `❌ ${usuOficial}: Error de conexión al servidor` });
+                }
+
+                if (i < lista.length - 1) {
+                  await new Promise(res => setTimeout(res, 450));
+                }
+              }
+
+              setInvSubiendo({ activo: false, actual: lista.length, total: lista.length, asesorActual: "", log: logs });
+              const okCnt = logs.filter(x => x.ok).length;
+              notify(`🔐 Carga cifrada finalizada: ${okCnt}/${lista.length} asesores actualizados.`);
+            };
+
+            return React.createElement("div", { className: "space-y-4 animate-fade-in" },
+              // Barra de control superior
+              React.createElement("div", { className: "card-executive rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3" },
+                React.createElement("div", { className: "flex flex-wrap items-center gap-2" },
+                  React.createElement("div", { className: "inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-black gap-1" },
+                    React.createElement("button", { type: "button", onClick: () => setInvSubTab("EXCEL"), className: `px-3 py-1.5 rounded-lg ${invSubTab === "EXCEL" ? "bg-[#1b4332] text-white" : "text-slate-600 dark:text-slate-300"}` }, `1. Pegar 19 Cols (${filasConDatos})`),
+                    React.createElement("button", { type: "button", onClick: () => setInvSubTab("PANEL"), className: `px-3 py-1.5 rounded-lg ${invSubTab === "PANEL" ? "bg-[#59B447] text-white" : "text-slate-600 dark:text-slate-300"}` }, `2. Revisar y Subir (${invParsed.length} créd.)`)
+                  ),
+                  React.createElement("div", { className: "flex items-center gap-1.5 text-xs font-bold" },
+                    React.createElement("span", { className: "text-slate-500" }, "Sede:"),
+                    React.createElement("select", { value: invSedeDest, onChange: e => setInvSedeDest(e.target.value), className: "border rounded-xl px-2.5 py-1.5 text-xs font-black bg-white dark:bg-slate-800" },
+                      ["HUACHO", "HUARAZ", "ICA"].map(s => React.createElement("option", { key: s, value: s }, s))
+                    )
+                  ),
+                  React.createElement("div", { className: "flex items-center gap-1.5 text-xs font-bold" },
+                    React.createElement("span", { className: "text-slate-500" }, "Corte:"),
+                    React.createElement("input", { type: "date", value: invFechaCorte, onChange: e => setInvFechaCorte(e.target.value), className: "border rounded-xl px-2.5 py-1.5 text-xs font-black bg-white dark:bg-slate-800" })
+                  )
+                ),
+                React.createElement("div", { className: "text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800" },
+                  "🔒 Cifrado AES-256-GCM en tu navegador • Conserva Custodia, Aporte 10% y cumpleaños"
+                )
+              ),
+
+              invPasteFeedback && React.createElement("div", {
+                className: `rounded-2xl px-4 py-2.5 text-xs font-bold flex justify-between items-center ${invPasteFeedback.tipo === "ok" ? "bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300" : "bg-rose-50 text-rose-800 border border-rose-200"}`
+              },
+                React.createElement("span", null, invPasteFeedback.msg),
+                React.createElement("button", { type: "button", onClick: () => setInvPasteFeedback(null), className: "text-xs font-black opacity-70" }, "✕")
+              ),
+
+              invColumnWarning && React.createElement("div", { className: "rounded-2xl px-4 py-3 text-xs font-bold bg-amber-50 text-amber-900 border border-amber-300" },
+                "⚠️ ", invColumnWarning
+              ),
+
+              // PASO 1: PEGADO Y TABLA 19 COLUMNAS
+              invSubTab === "EXCEL" && React.createElement("div", { className: "space-y-3" },
+                React.createElement("div", { className: "card-executive rounded-2xl p-4 space-y-3" },
+                  React.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2" },
+                    React.createElement("div", null,
+                      React.createElement("h3", { className: "text-sm font-black" }, "📋 Pegado Directo de 19 Columnas (CLI → ASESOR)"),
+                      React.createElement("p", { className: "text-[11px] text-slate-500" }, "Presiona Ctrl+V en esta pantalla o sube un archivo .csv / .txt. Puedes pegar varios bloques seguidos (se acumulan automáticamente sin duplicar).")
+                    ),
+                    React.createElement("div", { className: "flex flex-wrap items-center gap-2" },
+                      React.createElement("label", { className: "px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-black cursor-pointer hover:bg-slate-200" },
+                        "📁 Subir CSV/TXT",
+                        React.createElement("input", { type: "file", accept: ".csv,.txt,.tsv", onChange: handleUploadFile19, className: "hidden" })
+                      ),
+                      React.createElement("button", { type: "button", onClick: handleUndo19, disabled: !invBatchHistory.length, className: "px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-black disabled:opacity-40" }, "↩️ Deshacer"),
+                      invAsesoresResumen.length > 0 && React.createElement("div", { className: "flex items-center gap-1" },
+                        React.createElement("select", { value: invAsesorDelete, onChange: e => setInvAsesorDelete(e.target.value), className: "border rounded-xl px-2 py-1.5 text-xs font-bold bg-white dark:bg-slate-800" },
+                          React.createElement("option", { value: "" }, "Retirar asesor..."),
+                          invAsesoresResumen.map(a => React.createElement("option", { key: a.asesor, value: a.asesor }, a.asesor))
+                        ),
+                        invAsesorDelete && React.createElement("button", { type: "button", onClick: handleEliminarAsesorBloque, className: "px-2.5 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-black" }, "Retirar")
+                      ),
+                      React.createElement("button", { type: "button", onClick: handleLimpiarTodo19, className: "px-3 py-2 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-xs font-black" }, "🗑️ Limpiar"),
+                      invParsed.length > 0 && React.createElement("button", { type: "button", onClick: () => setInvSubTab("PANEL"), className: "px-4 py-2 rounded-xl crediban-btn-primary text-white text-xs font-black" }, "Continuar a Cifrado y Subida →")
+                    )
+                  ),
+                  React.createElement("textarea", {
+                    "data-grid19": "1",
+                    rows: 2,
+                    placeholder: "Haz clic aquí y presiona Ctrl+V para pegar las 19 columnas directamente desde tu hoja de cálculo...",
+                    onPaste: e => {
+                      const txt = e.clipboardData?.getData("text");
+                      if (txt) { e.preventDefault(); insertarFilasPegadas19(txt, "Pegado"); }
+                    },
+                    className: "w-full border-2 border-dashed border-emerald-400 rounded-2xl p-3 text-xs bg-emerald-50/40 dark:bg-slate-900 focus:outline-none"
+                  }),
+                  React.createElement("div", { className: "overflow-x-auto max-h-[380px] border rounded-xl dark:border-slate-700" },
+                    React.createElement("table", { className: "w-full text-[11px] border-collapse" },
+                      React.createElement("thead", { className: "bg-slate-100 dark:bg-slate-800 sticky top-0 z-10" },
+                        React.createElement("tr", null,
+                          React.createElement("th", { className: "p-1.5 border text-center w-8" }, "#"),
+                          EXCEL_COLUMNS_19.map(col => React.createElement("th", { key: col.key, style: { minWidth: col.width }, className: "p-1.5 border text-left font-black text-[10px]" }, col.label))
+                        )
+                      ),
+                      React.createElement("tbody", null,
+                        invGridRows.slice(0, Math.max(20, filasConDatos + 5)).map((row, rIdx) =>
+                          React.createElement("tr", { key: rIdx, className: rIdx % 2 === 0 ? "bg-white dark:bg-slate-900" : "bg-slate-50/60 dark:bg-slate-800/40" },
+                            React.createElement("td", { className: "p-1 border text-center text-[10px] text-slate-400" }, rIdx + 1),
+                            EXCEL_COLUMNS_19.map(col =>
+                              React.createElement("td", { key: col.key, className: "p-0.5 border" },
+                                col.key === "telefono" && row[col.key]
+                                  ? React.createElement("span", { className: "px-1.5 text-[11px] font-mono text-slate-500" }, maskPhone(row[col.key]))
+                                  : col.key === "cliente" && row[col.key]
+                                    ? React.createElement("span", { className: "px-1.5 text-[11px] font-bold" }, formatearNombrePrivado(row[col.key], row.grupo ? "GRUPAL" : "INDIVIDUAL"))
+                                    : React.createElement("input", {
+                                        "data-grid19": "1",
+                                        value: row[col.key] || "",
+                                        onChange: ev => {
+                                          const val = ev.target.value;
+                                          setInvGridRows(prev => {
+                                            const copy = [...prev];
+                                            copy[rIdx] = { ...copy[rIdx], [col.key]: val };
+                                            return copy;
+                                          });
+                                        },
+                                        className: "w-full bg-transparent px-1 py-0.5 text-[11px] focus:outline-none focus:bg-emerald-50 dark:focus:bg-slate-700"
+                                      })
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              ),
+
+              // PASO 2: PANEL DE CÁLCULO INVERSO + MAPEO + SUBIDA CIFRADA
+              invSubTab === "PANEL" && React.createElement("div", { className: "space-y-4" },
+                // KPIs
+                React.createElement("div", { className: "grid grid-cols-2 lg:grid-cols-4 gap-3" },
+                  [
+                    ["Desembolsado", formatMoney(totalDesembolsado), "text-slate-900 dark:text-white"],
+                    ["TEM Promedio", `${temProm}%`, "text-emerald-600 dark:text-emerald-400"],
+                    ["Saldo Capital", formatMoney(totalSaldoK), "text-blue-600 dark:text-blue-400"],
+                    ["Mora Acumulada", formatMoney(totalMora), "text-rose-600 dark:text-rose-400"]
+                  ].map(([lbl, val, cls]) =>
+                    React.createElement("div", { key: lbl, className: "card-executive rounded-2xl p-4" },
+                      React.createElement("div", { className: "text-[10px] uppercase font-black text-slate-400" }, lbl),
+                      React.createElement("div", { className: `text-lg font-black num-clean mt-0.5 ${cls}` }, val)
+                    )
+                  )
+                ),
+
+                // Tarjeta de Mapeo y Subida / Reset Cifrado por Asesor
+                React.createElement("div", { className: "card-executive rounded-2xl p-4 space-y-3 border-2 border-emerald-500/40" },
+                  React.createElement("div", { className: "flex flex-wrap justify-between items-center gap-2" },
+                    React.createElement("div", null,
+                      React.createElement("h3", { className: "text-sm font-black" }, `🔐 Carga Inicial o Reset Cifrado por Asesor (Sede ${invSedeDest})`),
+                      React.createElement("p", { className: "text-[11px] text-slate-500" }, "Marca todos los asesores para carga inicial de sede, o deja solo 1 asesor marcado para resetear únicamente su cartera. Verifica su USUARIO oficial del servidor antes de subir.")
+                    ),
+                    React.createElement("div", { className: "flex flex-wrap gap-1.5" },
+                      React.createElement("button", {
+                        type: "button",
+                        onClick: () => setInvAsesorMap(prev => {
+                          const next = { ...prev };
+                          invAsesoresResumen.forEach(a => { next[a.asesor] = { ...(next[a.asesor] || {}), incluir: true }; });
+                          return next;
+                        }),
+                        className: "px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-[11px] font-black"
+                      }, "Marcar Todos"),
+                      React.createElement("button", {
+                        type: "button",
+                        onClick: () => setInvAsesorMap(prev => {
+                          const next = { ...prev };
+                          invAsesoresResumen.forEach(a => { next[a.asesor] = { ...(next[a.asesor] || {}), incluir: false }; });
+                          return next;
+                        }),
+                        className: "px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-[11px] font-black"
+                      }, "Desmarcar Todos")
+                    )
+                  ),
+
+                  invAsesoresResumen.length === 0
+                    ? React.createElement("p", { className: "text-xs text-slate-400 py-3 text-center" }, "Pega datos en el Paso 1 para detectar asesores.")
+                    : React.createElement("div", { className: "grid grid-cols-1 md:grid-cols-2 gap-2.5" },
+                        invAsesoresResumen.map(a => {
+                          const cfg = invAsesorMap[a.asesor] || { usuario: "", incluir: true };
+                          return React.createElement("div", {
+                            key: a.asesor,
+                            className: `p-3 rounded-2xl border flex flex-wrap items-center justify-between gap-2 ${cfg.incluir ? "bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-300 dark:border-emerald-800" : "bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 opacity-60"}`
+                          },
+                            React.createElement("label", { className: "flex items-center gap-2 cursor-pointer" },
+                              React.createElement("input", {
+                                type: "checkbox",
+                                checked: Boolean(cfg.incluir),
+                                onChange: e => setInvAsesorMap(prev => ({ ...prev, [a.asesor]: { ...cfg, incluir: e.target.checked } })),
+                                className: "w-4 h-4 accent-[#59B447]"
+                              }),
+                              React.createElement("div", null,
+                                React.createElement("div", { className: "text-xs font-black" }, a.asesor),
+                                React.createElement("div", { className: "text-[10px] text-slate-500" }, `${a.creditos.length} créditos • ${formatMoney(a.montoDesembolso)}`)
+                              )
+                            ),
+                            React.createElement("div", { className: "flex items-center gap-1.5" },
+                              React.createElement("span", { className: "text-[10px] font-black text-slate-400" }, "USUARIO:"),
+                              React.createElement("input", {
+                                value: cfg.usuario || "",
+                                onChange: e => setInvAsesorMap(prev => ({ ...prev, [a.asesor]: { ...cfg, usuario: e.target.value.toUpperCase() } })),
+                                placeholder: "NOMBRE.APELLIDO",
+                                className: "border rounded-xl px-2.5 py-1 text-xs font-black uppercase w-40 bg-white dark:bg-slate-900"
+                              })
+                            )
+                          );
+                        })
+                      ),
+
+                  invSubiendo.activo && React.createElement("div", { className: "space-y-1.5 bg-slate-900 text-white p-3 rounded-2xl" },
+                    React.createElement("div", { className: "flex justify-between text-xs font-black" },
+                      React.createElement("span", null, `🔐 Cifrando y subiendo: ${invSubiendo.asesorActual}`),
+                      React.createElement("span", null, `${invSubiendo.actual}/${invSubiendo.total}`)
+                    ),
+                    React.createElement("div", { className: "w-full h-2 rounded-full bg-slate-700 overflow-hidden" },
+                      React.createElement("div", { className: "h-full bg-[#59B447] transition-all", style: { width: `${Math.round((invSubiendo.actual / Math.max(1, invSubiendo.total)) * 100)}%` } })
+                    )
+                  ),
+
+                  invSubiendo.log.length > 0 && React.createElement("div", { className: "space-y-1 max-h-40 overflow-y-auto bg-slate-50 dark:bg-slate-900 p-3 rounded-xl border text-[11px] font-bold" },
+                    invSubiendo.log.map((l, idx) =>
+                      React.createElement("div", { key: idx, className: l.ok ? "text-emerald-700 dark:text-emerald-400" : "text-rose-600" }, l.msg)
+                    )
+                  ),
+
+                  React.createElement("button", {
+                    type: "button",
+                    disabled: invSubiendo.activo || seleccionados.length === 0,
+                    onClick: ejecutarCargaCifrada19,
+                    className: "w-full py-3 rounded-2xl crediban-btn-primary text-white text-xs font-black uppercase disabled:opacity-50"
+                  }, invSubiendo.activo ? "⏳ Cifrando y enviando al servidor..." : `🔐 Cifrar y Subir ${seleccionados.length} Asesor(es) al Servidor (Conserva Custodia y Aporte 10%)`)
+                ),
+
+                // Filtros y tabla de créditos reconstruidos (sin exportación Excel)
+                React.createElement("div", { className: "card-executive rounded-2xl p-4 space-y-3" },
+                  React.createElement("div", { className: "flex flex-wrap items-center gap-2" },
+                    React.createElement("input", {
+                      value: invSearch,
+                      onChange: e => setInvSearch(e.target.value),
+                      placeholder: "🔍 Buscar cliente, crédito o asesor...",
+                      className: "border rounded-xl px-3 py-2 text-xs flex-1 min-w-[200px] bg-white dark:bg-slate-800"
+                    }),
+                    React.createElement("select", { value: invAsesorFilter, onChange: e => setInvAsesorFilter(e.target.value), className: "border rounded-xl px-3 py-2 text-xs font-bold bg-white dark:bg-slate-800" },
+                      React.createElement("option", { value: "TODOS" }, "Todos los Asesores"),
+                      invAsesoresResumen.map(a => React.createElement("option", { key: a.asesor, value: a.asesor }, a.asesor))
+                    ),
+                    React.createElement("select", { value: invFreqFilter, onChange: e => setInvFreqFilter(e.target.value), className: "border rounded-xl px-3 py-2 text-xs font-bold bg-white dark:bg-slate-800" },
+                      React.createElement("option", { value: "TODAS" }, "Todas las Frecuencias"),
+                      React.createElement("option", { value: "1" }, "Diario (1d)"),
+                      React.createElement("option", { value: "7" }, "Semanal (7d)"),
+                      React.createElement("option", { value: "14" }, "Catorcenal (14d)"),
+                      React.createElement("option", { value: "30" }, "Mensual (30d)")
+                    )
+                  ),
+                  React.createElement("div", { className: "overflow-x-auto" },
+                    React.createElement("table", { className: "w-full text-xs" },
+                      React.createElement("thead", { className: "bg-slate-100 dark:bg-slate-800 text-[10px] uppercase" },
+                        React.createElement("tr", null,
+                          ["Cliente", "Asesor", "Desembolso", "Frec.", "Plazo", "TEM", "Cuota", "Desemb. Est.", "Mora", "Plan"].map(h =>
+                            React.createElement("th", { key: h, className: "p-2 text-left font-black" }, h)
+                          )
+                        )
+                      ),
+                      React.createElement("tbody", { className: "divide-y dark:divide-slate-800" },
+                        filteredParsed.slice(0, 150).map(c =>
+                          React.createElement("tr", { key: c.key, className: "hover:bg-slate-50 dark:hover:bg-slate-800/40" },
+                            React.createElement("td", { className: "p-2" },
+                              React.createElement("div", { className: "font-black" }, formatearNombrePrivado(c.cliente, c.tipo_credito)),
+                              React.createElement("div", { className: "text-[10px] text-slate-400" }, `${c.credito} • ${maskPhone(c.telefono)}`)
+                            ),
+                            React.createElement("td", { className: "p-2 text-[11px] font-bold" }, c.asesor),
+                            React.createElement("td", { className: "p-2 font-black num-clean" }, formatMoney(c.desembolso)),
+                            React.createElement("td", { className: "p-2" },
+                              React.createElement("select", {
+                                value: String(c.frecuencia),
+                                onChange: e => setInvOverrides(prev => ({ ...prev, [c.key]: { ...(prev[c.key] || {}), frecuencia: Number(e.target.value) } })),
+                                className: "border rounded-lg px-1.5 py-1 text-[11px] font-black bg-white dark:bg-slate-900"
+                              },
+                                React.createElement("option", { value: "1" }, "1d"),
+                                React.createElement("option", { value: "7" }, "7d"),
+                                React.createElement("option", { value: "14" }, "14d"),
+                                React.createElement("option", { value: "30" }, "30d")
+                              )
+                            ),
+                            React.createElement("td", { className: "p-2 font-bold num-clean" }, c.plazo),
+                            React.createElement("td", { className: "p-2 font-black text-emerald-700 dark:text-emerald-400 num-clean" }, `${c.tem}%`),
+                            React.createElement("td", { className: "p-2 font-bold num-clean" }, formatMoney(c.cuotaRef)),
+                            React.createElement("td", { className: "p-2 text-[11px] num-clean" }, formatDateDDMMYYYY(c.fechaDesembolsoISO)),
+                            React.createElement("td", { className: `p-2 font-black num-clean ${c.moraTotal > 0 ? "text-rose-600" : "text-slate-400"}` }, formatMoney(c.moraTotal)),
+                            React.createElement("td", { className: "p-2" },
+                              React.createElement("button", { type: "button", onClick: () => setInvDetailKey(c.key), className: "px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[10px] font-black" }, "📅 Ver Plan")
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              ),
+
+              // Modal de detalle de cronograma inverso + ajuste manual
+              detailItem && React.createElement("div", {
+                onClick: () => setInvDetailKey(null),
+                className: "fixed inset-0 bg-slate-950/70 z-50 flex items-center justify-center p-4"
+              },
+                React.createElement("div", {
+                  onClick: e => e.stopPropagation(),
+                  className: "bg-white dark:bg-slate-900 rounded-3xl max-w-2xl w-full p-5 space-y-3 shadow-2xl max-h-[88vh] overflow-y-auto"
+                },
+                  React.createElement("div", { className: "flex justify-between items-center border-b pb-2.5" },
+                    React.createElement("div", null,
+                      React.createElement("h3", { className: "text-sm font-black" }, `📅 Cronograma Reconstruido — ${formatearNombrePrivado(detailItem.cliente, detailItem.tipo_credito)}`),
+                      React.createElement("p", { className: "text-[11px] text-slate-500" }, `Crédito ${detailItem.credito} • Desembolso ${formatMoney(detailItem.desembolso)} • TEM ${detailItem.tem}% (${detailItem.nivelDeteccion}) • Inicio est. ${formatDateDDMMYYYY(detailItem.fechaDesembolsoISO)}`)
+                    ),
+                    React.createElement("button", { type: "button", onClick: () => setInvDetailKey(null), className: "px-3 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-black" }, "✕")
+                  ),
+                  React.createElement("div", { className: "grid grid-cols-3 gap-2 text-xs" },
+                    React.createElement("label", { className: "space-y-1 font-bold" },
+                      React.createElement("span", { className: "text-[10px] text-slate-500 uppercase" }, "Plazo (Cuotas)"),
+                      React.createElement("input", {
+                        type: "number", min: 1, value: detailItem.plazo,
+                        onChange: e => setInvOverrides(prev => ({ ...prev, [detailItem.key]: { ...(prev[detailItem.key] || {}), plazo: Number(e.target.value) } })),
+                        className: "w-full border rounded-xl px-2.5 py-1.5 font-black bg-white dark:bg-slate-800"
+                      })
+                    ),
+                    React.createElement("label", { className: "space-y-1 font-bold" },
+                      React.createElement("span", { className: "text-[10px] text-slate-500 uppercase" }, "Frecuencia"),
+                      React.createElement("select", {
+                        value: String(detailItem.frecuencia),
+                        onChange: e => setInvOverrides(prev => ({ ...prev, [detailItem.key]: { ...(prev[detailItem.key] || {}), frecuencia: Number(e.target.value) } })),
+                        className: "w-full border rounded-xl px-2.5 py-1.5 font-black bg-white dark:bg-slate-800"
+                      },
+                        React.createElement("option", { value: "1" }, "Diario (1d)"),
+                        React.createElement("option", { value: "7" }, "Semanal (7d)"),
+                        React.createElement("option", { value: "14" }, "Catorcenal (14d)"),
+                        React.createElement("option", { value: "30" }, "Mensual (30d)")
+                      )
+                    ),
+                    React.createElement("label", { className: "space-y-1 font-bold" },
+                      React.createElement("span", { className: "text-[10px] text-slate-500 uppercase" }, "Días de Gracia"),
+                      React.createElement("input", {
+                        type: "number", min: 0, max: 30, value: detailItem.diasGracia || 0,
+                        onChange: e => setInvOverrides(prev => ({ ...prev, [detailItem.key]: { ...(prev[detailItem.key] || {}), diasGracia: Number(e.target.value) } })),
+                        className: "w-full border rounded-xl px-2.5 py-1.5 font-black bg-white dark:bg-slate-800"
+                      })
+                    )
+                  ),
+                  React.createElement("div", { className: "overflow-x-auto max-h-72 border rounded-xl" },
+                    React.createElement("table", { className: "w-full text-[11px]" },
+                      React.createElement("thead", { className: "bg-slate-100 dark:bg-slate-800 sticky top-0" },
+                        React.createElement("tr", null,
+                          ["#", "Fecha", "Cuota", "Capital", "Interés", "Saldo"].map(h =>
+                            React.createElement("th", { key: h, className: "p-1.5 text-left font-black" }, h)
+                          )
+                        )
+                      ),
+                      React.createElement("tbody", { className: "divide-y dark:divide-slate-800" },
+                        detailItem.cronograma.map(row =>
+                          React.createElement("tr", { key: row.nro },
+                            React.createElement("td", { className: "p-1.5 font-black" }, row.nro),
+                            React.createElement("td", { className: "p-1.5" }, `${row.dia} ${row.fechaTexto}`),
+                            React.createElement("td", { className: "p-1.5 font-black num-clean" }, formatMoney(row.cuota)),
+                            React.createElement("td", { className: "p-1.5 num-clean" }, formatMoney(row.capital)),
+                            React.createElement("td", { className: "p-1.5 num-clean" }, formatMoney(row.interes)),
+                            React.createElement("td", { className: "p-1.5 num-clean" }, formatMoney(row.saldo))
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            );
+          })()
         );
       })(),
 
@@ -4631,6 +5876,8 @@ function App() {
                 ["ger_INT", "📊 Intereses por Asesor"],
                 ["ger_TAS", "📈 Tasas por Cliente"],
                 ["ger_TRA", "🔄 Trasladar Clientes"],
+                ["ger_C19", "📥 Carga 19 Cols"],
+                ["ger_FER", "📅 Feriados"],
                 ["admin_sede", "🏢 Supervisión Sedes (Todas)"],
                 ["ajustes", "⚙️ Ajustes"]
               ]
@@ -4653,6 +5900,8 @@ function App() {
                 else if (k === "ger_INT") { setTab("gerencia"); setGerSubTab("INTERESES"); }
                 else if (k === "ger_TAS") { setTab("gerencia"); setGerSubTab("TASAS"); }
                 else if (k === "ger_TRA") { setTab("gerencia"); setGerSubTab("TRASLADO"); }
+                else if (k === "ger_C19") { setTab("gerencia"); setGerSubTab("CARGA19"); }
+                else if (k === "ger_FER") { setTab("gerencia"); setGerSubTab("FERIADOS"); }
                 else setTab(k);
                 setMobileMenuOpen(false);
               },
