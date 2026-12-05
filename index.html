@@ -106,7 +106,6 @@
 // =========================================================================
 // 1. CONSTANTES, AUTENTICACIÓN (SERVIDOR SEGURO) Y MOTOR FINANCIERO
 // =========================================================================
-const GAS_USUARIOS_URL = "https://script.google.com/macros/s/AKfycbyPGo-OSC0KZcz03bAMpKQ82cipc2T1LNztaI229FhYqqNNXqG1oSb6hPPgVSSU3piqiw/exec";
 // Pega aquí la URL /exec al implementar Code_MiCalendario_Cifrado.gs (en blanco usa modo local/demo sin errores)
 const GAS_BOVEDA_URL = "https://script.google.com/macros/s/AKfycbxlgqmf3j2zeiOz6hIhXqXoK8Km2JCYUvSS9I2Guf0VOMjpJ-AhDAKH95EyC5y2iy6D/exec";
 const BOVEDA_APP_KEY = "CB_MICAL_2026_SEC";
@@ -1381,6 +1380,7 @@ function App() {
           body: JSON.stringify({
             action: "saveMetas",
             appKey: BOVEDA_APP_KEY,
+            sessionToken: session.usuario.sessionToken || "",
             rol: session.usuario.rol,
             usuario: session.usuario.usuario,
             payloadCifrado: cifrado
@@ -1404,8 +1404,13 @@ function App() {
   const cargarBovedaDesdeNube = async (usuarioObj) => {
     if (!GAS_BOVEDA_URL || !usuarioObj || !usuarioObj.usuario) return;
     try {
-      const r = await fetch(`${GAS_BOVEDA_URL}?action=loadVault&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&usuario=${encodeURIComponent(usuarioObj.usuario)}&deviceId=${encodeURIComponent(deviceId)}`, { method: "GET", redirect: "follow" });
+      const r = await fetch(`${GAS_BOVEDA_URL}?action=loadVault&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&sessionToken=${encodeURIComponent(usuarioObj.sessionToken || "")}&usuario=${encodeURIComponent(usuarioObj.usuario)}&deviceId=${encodeURIComponent(deviceId)}`, { method: "GET", redirect: "follow" });
       const j = JSON.parse(await r.text());
+      if (j?.code === "SESION_INVALIDA") {
+        setSession(null);
+        setLoginErr("🔒 Tu sesión expiró por seguridad. Vuelve a iniciar sesión.");
+        return;
+      }
       if (j?.code === "INHABILITADO") {
         try {
           const cache = JSON.parse(localStorage.getItem(STORAGE_AUTH_KEY) || "{}");
@@ -1440,7 +1445,7 @@ function App() {
       }
       if (usuarioObj.rol === "ADMINISTRADOR" || usuarioObj.rol === "GERENTE") {
         try {
-          const rv = await fetch(`${GAS_BOVEDA_URL}?action=listVaults&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&rol=${encodeURIComponent(usuarioObj.rol)}&sede=${encodeURIComponent(usuarioObj.sede || "")}`, { method: "GET", redirect: "follow" });
+          const rv = await fetch(`${GAS_BOVEDA_URL}?action=listVaults&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&sessionToken=${encodeURIComponent(usuarioObj.sessionToken || "")}&rol=${encodeURIComponent(usuarioObj.rol)}&sede=${encodeURIComponent(usuarioObj.sede || "")}`, { method: "GET", redirect: "follow" });
           const jv = JSON.parse(await rv.text());
           if (jv?.status === "ok" && Array.isArray(jv.vaults)) {
             const secreto = usuarioObj.vaultToken || usuarioObj.passHash || "CB2026";
@@ -1458,7 +1463,7 @@ function App() {
             setCarteraSedes(mapaSedes);
           }
         } catch {}
-        const ra = await fetch(`${GAS_BOVEDA_URL}?action=listActividad&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&rol=${encodeURIComponent(usuarioObj.rol)}&sede=${encodeURIComponent(usuarioObj.sede || "")}`, { method: "GET", redirect: "follow" });
+        const ra = await fetch(`${GAS_BOVEDA_URL}?action=listActividad&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&sessionToken=${encodeURIComponent(usuarioObj.sessionToken || "")}&rol=${encodeURIComponent(usuarioObj.rol)}&sede=${encodeURIComponent(usuarioObj.sede || "")}`, { method: "GET", redirect: "follow" });
         const ja = JSON.parse(await ra.text());
         if (ja?.status === "ok" && Array.isArray(ja.eventos)) {
           setActividadGlobal(ja.eventos);
@@ -1466,7 +1471,7 @@ function App() {
       }
       // Cargar metas y reglas de actividad sincronizadas por Gerencia
       try {
-        const rm = await fetch(`${GAS_BOVEDA_URL}?action=loadMetas&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}`, { method: "GET", redirect: "follow" });
+        const rm = await fetch(`${GAS_BOVEDA_URL}?action=loadMetas&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&sessionToken=${encodeURIComponent(usuarioObj.sessionToken || "")}`, { method: "GET", redirect: "follow" });
         const jm = JSON.parse(await rm.text());
         if (jm?.status === "ok" && jm.payloadCifrado) {
           const secretoM = usuarioObj.vaultToken || usuarioObj.passHash || "CB2026";
@@ -1572,6 +1577,7 @@ function App() {
             body: JSON.stringify({
               action: "saveVault",
               appKey: BOVEDA_APP_KEY,
+              sessionToken: session.usuario.sessionToken || "",
               usuario: session.usuario.usuario,
               nombreAsesor: session.usuario.nombre,
               sede: session.usuario.sede,
@@ -1582,6 +1588,11 @@ function App() {
             })
           });
           const j = JSON.parse(await r.text());
+          if (j?.code === "SESION_INVALIDA") {
+            setSession(null);
+            setLoginErr("🔒 Tu sesión expiró por seguridad. Vuelve a iniciar sesión.");
+            return;
+          }
           if (j?.code === "INHABILITADO" || /inhabilitad/i.test(String(j?.message || ""))) {
             try {
               const cache = JSON.parse(localStorage.getItem(STORAGE_AUTH_KEY) || "{}");
@@ -1624,9 +1635,7 @@ function App() {
     setLoginLoading(true);
     const usrClean = loginUser.trim().toUpperCase();
     try {
-      const loginEndpoint = GAS_BOVEDA_URL
-        ? `${GAS_BOVEDA_URL}?action=login&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&usuario=${encodeURIComponent(loginUser.trim())}&clave=${encodeURIComponent(loginPass)}&deviceId=${encodeURIComponent(deviceId)}&deviceInfo=${encodeURIComponent(navigator.userAgent.slice(0, 75))}`
-        : `${GAS_USUARIOS_URL}?action=login&usuario=${encodeURIComponent(loginUser.trim())}&clave=${encodeURIComponent(loginPass)}`;
+      const loginEndpoint = `${GAS_BOVEDA_URL}?action=login&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&usuario=${encodeURIComponent(loginUser.trim())}&clave=${encodeURIComponent(loginPass)}&deviceId=${encodeURIComponent(deviceId)}&deviceInfo=${encodeURIComponent(navigator.userAgent.slice(0, 75))}`;
       const resp = await fetch(loginEndpoint, { method: "GET", redirect: "follow" });
       const json = JSON.parse(await resp.text());
       const estadoUsrResp = String(json?.usuario?.estado || json?.usuario?.ESTADO || json?.estado || "").trim().toUpperCase();
@@ -1687,6 +1696,7 @@ function App() {
           sede: sedeNorm,
           telefonoSede: telSedeParam,
           vaultToken: json.vaultToken || "",
+          sessionToken: json.sessionToken || "",
           trustedUntil: json.trustedUntil || "",
           passHash: btoa(unescape(encodeURIComponent(loginPass)))
         };
@@ -1742,7 +1752,7 @@ function App() {
       });
       const j = JSON.parse(await r.text());
       if (j?.status === "ok") {
-        const uFin = { ...otpPending.uObj, vaultToken: j.vaultToken || "", trustedUntil: j.trustedUntil || "" };
+        const uFin = { ...otpPending.uObj, vaultToken: j.vaultToken || "", sessionToken: j.sessionToken || "", trustedUntil: j.trustedUntil || "" };
         try {
           const cache = JSON.parse(localStorage.getItem(STORAGE_AUTH_KEY) || "{}");
           cache[uFin.usuario] = { uObj: uFin, hash: uFin.passHash };
@@ -2260,6 +2270,7 @@ function App() {
         body: JSON.stringify({
           action: "logActividad",
           appKey: BOVEDA_APP_KEY,
+          sessionToken: session.usuario.sessionToken || "",
           evento: { ...pagoActEv, cliente_mask: formatearNombrePrivado(pagoActEv.cliente_nombre, pagoActEv.tipo_credito) }
         })
       }).catch(() => {});
@@ -2473,6 +2484,7 @@ function App() {
         body: JSON.stringify({
           action: "logActividad",
           appKey: BOVEDA_APP_KEY,
+          sessionToken: session.usuario.sessionToken || "",
           evento: { ...regObj, cliente_mask: formatearNombrePrivado(regObj.cliente_nombre, regObj.tipo_credito) }
         })
       }).catch(() => {});
@@ -3289,7 +3301,7 @@ function App() {
             try {
               const secreto = session.usuario.vaultToken || session.usuario.passHash || "CB2026";
               const cargarDec = async (usu) => {
-                const r = await fetch(`${GAS_BOVEDA_URL}?action=loadVault&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&usuario=${encodeURIComponent(usu)}`, { method: "GET", redirect: "follow" });
+                const r = await fetch(`${GAS_BOVEDA_URL}?action=loadVault&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&sessionToken=${encodeURIComponent(session.usuario.sessionToken || "")}&usuario=${encodeURIComponent(usu)}`, { method: "GET", redirect: "follow" });
                 const j = JSON.parse(await r.text());
                 return (j?.status === "ok" && j.vault?.payloadCifrado) ? await descifrarPayloadAES(j.vault.payloadCifrado, secreto) : null;
               };
@@ -3312,12 +3324,12 @@ function App() {
               const [cifOrig, cifDest] = await Promise.all([cifrarPayloadAES(nuevoOrig, secreto), cifrarPayloadAES(nuevoDest, secreto)]);
               await fetch(GAS_BOVEDA_URL, {
                 method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
-                body: JSON.stringify({ action: "saveVaultAdmin", appKey: BOVEDA_APP_KEY, rol: session.usuario.rol, ejecutadoPor: session.usuario.usuario, usuario: objOrigen.usuario, nombreAsesor: objOrigen.asesor, sede: objOrigen.sede, diaSistema: hoyISO, versionTs: verNow, payloadCifrado: cifOrig })
+                body: JSON.stringify({ action: "saveVaultAdmin", appKey: BOVEDA_APP_KEY, sessionToken: session.usuario.sessionToken || "", rol: session.usuario.rol, ejecutadoPor: session.usuario.usuario, usuario: objOrigen.usuario, nombreAsesor: objOrigen.asesor, sede: objOrigen.sede, diaSistema: hoyISO, versionTs: verNow, payloadCifrado: cifOrig })
               });
               await new Promise(res => setTimeout(res, 400));
               await fetch(GAS_BOVEDA_URL, {
                 method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
-                body: JSON.stringify({ action: "saveVaultAdmin", appKey: BOVEDA_APP_KEY, rol: session.usuario.rol, ejecutadoPor: session.usuario.usuario, usuario: objDestino.usuario, nombreAsesor: objDestino.asesor, sede: objDestino.sede, diaSistema: hoyISO, versionTs: verNow, payloadCifrado: cifDest })
+                body: JSON.stringify({ action: "saveVaultAdmin", appKey: BOVEDA_APP_KEY, sessionToken: session.usuario.sessionToken || "", rol: session.usuario.rol, ejecutadoPor: session.usuario.usuario, usuario: objDestino.usuario, nombreAsesor: objDestino.asesor, sede: objDestino.sede, diaSistema: hoyISO, versionTs: verNow, payloadCifrado: cifDest })
               });
             } catch {}
           }
@@ -4174,7 +4186,7 @@ function App() {
                   // 1. Descargar bóveda existente para preservar Custodia, Aporte 10%, cumpleaños, plantillas y preferencias
                   let prevVault = null;
                   try {
-                    const rLoad = await fetch(`${GAS_BOVEDA_URL}?action=loadVault&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&usuario=${encodeURIComponent(usuOficial)}`, { method: "GET", redirect: "follow" });
+                    const rLoad = await fetch(`${GAS_BOVEDA_URL}?action=loadVault&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&sessionToken=${encodeURIComponent(session.usuario.sessionToken || "")}&usuario=${encodeURIComponent(usuOficial)}`, { method: "GET", redirect: "follow" });
                     const jLoad = JSON.parse(await rLoad.text());
                     if (jLoad?.status === "ok" && jLoad.vault?.payloadCifrado) {
                       prevVault = await descifrarPayloadAES(jLoad.vault.payloadCifrado, secreto);
@@ -4205,6 +4217,7 @@ function App() {
                     body: JSON.stringify({
                       action: "saveVaultAdmin",
                       appKey: BOVEDA_APP_KEY,
+                      sessionToken: session.usuario.sessionToken || "",
                       rol: session.usuario.rol,
                       ejecutadoPor: session.usuario.usuario,
                       usuario: usuOficial,
