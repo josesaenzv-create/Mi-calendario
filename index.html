@@ -98,6 +98,22 @@
     ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 8px; }
     ::-webkit-scrollbar-thumb:hover { background: #59B447; }
     input, textarea, select { -webkit-user-select: text; user-select: text; }
+    /* Optimización de interfaz móvil nativa */
+    html, body { overflow-x: hidden; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; }
+    .safe-top { padding-top: max(0.625rem, env(safe-area-inset-top)); }
+    .safe-bottom { padding-bottom: max(0.75rem, env(safe-area-inset-bottom)); }
+    button { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+    button:active:not(:disabled) { transform: scale(0.985); }
+    @media (max-width: 767px) {
+      .card-executive { border-radius: 1.25rem; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05); }
+    }
+    @supports (-webkit-touch-callout: none) {
+      input[type="text"], input[type="password"], input[type="tel"], input[type="number"], input[type="date"], select, textarea {
+        font-size: 16px;
+      }
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
   </style>
 </head>
 <body class="text-slate-800 dark:text-slate-100 antialiased selection:bg-[#59B447] selection:text-white">
@@ -1179,6 +1195,11 @@ function App() {
   const [clavePlantillaInput, setClavePlantillaInput] = React.useState("");
   const [clavePlantillaErr, setClavePlantillaErr] = React.useState("");
   const [showWaScheduleInfo, setShowWaScheduleInfo] = React.useState(false);
+  // Medios de Pago con imagen desde carpeta privada del servidor (sin descargar en WhatsApp)
+  const [mediosPagoList, setMediosPagoList] = React.useState([]);
+  const [mediosPagoImgCache, setMediosPagoImgCache] = React.useState({});
+  const [medioPagoSelId, setMedioPagoSelId] = React.useState("");
+  const [medioPagoCargando, setMedioPagoCargando] = React.useState(false);
   const [confirmReCall, setConfirmReCall] = React.useState(null);
   const [modalPropuesta, setModalPropuesta] = React.useState(null);
   const [adminSubTab, setAdminSubTab] = React.useState("COBRANZA"); // "COBRANZA" | "ACTIVIDAD"
@@ -1491,6 +1512,21 @@ function App() {
         }
       } catch {}
       metasLoadedFromServerRef.current = true;
+      // Cargar catálogo de imágenes de Medios de Pago desde carpeta privada del servidor
+      try {
+        const rmp = await fetch(`${GAS_BOVEDA_URL}?action=listMediosPago&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&sessionToken=${encodeURIComponent(usuarioObj.sessionToken || "")}`, { method: "GET", redirect: "follow" });
+        const jmp = JSON.parse(await rmp.text());
+        if (jmp?.status === "ok" && Array.isArray(jmp.medios)) {
+          const miSedeUp = quitarTildes(usuarioObj.sede || "HUACHO").toUpperCase();
+          const ordenados = [...jmp.medios].sort((a, b) => {
+            const pA = a.sede === miSedeUp ? 0 : (a.sede === "GENERAL" ? 1 : 2);
+            const pB = b.sede === miSedeUp ? 0 : (b.sede === "GENERAL" ? 1 : 2);
+            if (pA !== pB) return pA - pB;
+            return String(a.etiqueta || "").localeCompare(String(b.etiqueta || ""), "es");
+          });
+          setMediosPagoList(ordenados);
+        }
+      } catch {}
     } catch {}
   };
 
@@ -3193,7 +3229,7 @@ function App() {
   const horaMarca = new Date().toLocaleTimeString("es-PE", { hour: "2-digit", minute: "2-digit" });
   const textoMarcaAgua = `CREDIBAN • ${session.usuario.usuario} • ${session.usuario.sede} • ${formatDateDDMMYYYY(hoyISO)} ${horaMarca}`;
 
-  return React.createElement("div", { className: "min-h-screen flex flex-col pb-24 md:pb-8 relative" },
+  return React.createElement("div", { className: "min-h-[100dvh] flex flex-col pb-28 md:pb-10 relative" },
     React.createElement("div", {
       "aria-hidden": "true",
       className: "fixed inset-0 pointer-events-none z-40 flex items-center justify-center overflow-hidden select-none opacity-[0.06] dark:opacity-[0.08]"
@@ -3205,13 +3241,13 @@ function App() {
     toast && React.createElement("div", { className: "fixed top-4 right-4 z-50 bg-[#1b4332] text-white px-4 py-2.5 rounded-2xl text-xs font-extrabold shadow-xl border border-[#59B447] animate-fade-in" }, toast),
 
     // HEADER
-    React.createElement("header", { className: "sticky top-0 z-30 bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-2.5 shadow-sm" },
+    React.createElement("header", { className: "sticky top-0 z-30 bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 pb-2.5 safe-top shadow-sm" },
       React.createElement("div", { className: `${vistaPC ? "max-w-7xl" : "max-w-5xl"} mx-auto flex items-center justify-between gap-2` },
         React.createElement("div", { className: "flex items-center gap-2.5" },
           React.createElement(CredibanLogo, { size: "md" }),
-          React.createElement("div", { className: "hidden sm:block text-xs" },
-            React.createElement("span", { className: "font-extrabold text-slate-800 dark:text-slate-100" }, session.usuario.nombre),
-            React.createElement("span", { className: `ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-black ${syncEstado === "NUBE_OK" ? "bg-emerald-100 text-emerald-800" : syncEstado === "SINCRONIZANDO" ? "bg-blue-100 text-blue-800" : "bg-amber-100 text-amber-900"}` }, session.usuario.sede, syncEstado === "NUBE_OK" ? " • 🔐 Nube AES-256" : syncEstado === "SINCRONIZANDO" ? " • ⏳ Cifrando..." : " • 🔐 AES-256 Listo")
+          React.createElement("div", { className: "min-w-0 leading-tight" },
+            React.createElement("div", { className: "text-xs font-extrabold text-slate-800 dark:text-slate-100 truncate max-w-[140px] sm:max-w-none" }, session.usuario.nombre),
+            React.createElement("span", { className: `inline-block mt-0.5 px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-black ${syncEstado === "NUBE_OK" ? "bg-emerald-100 text-emerald-800" : syncEstado === "SINCRONIZANDO" ? "bg-blue-100 text-blue-800" : "bg-amber-100 text-amber-900"}` }, session.usuario.sede, syncEstado === "NUBE_OK" ? " • 🔐 Seguro" : syncEstado === "SINCRONIZANDO" ? " • ⏳ Guardando..." : " • 🔐 Listo")
           )
         ),
         React.createElement("div", { className: "flex items-center gap-1.5 shrink-0" },
@@ -5925,7 +5961,7 @@ function App() {
             else if (k === "ger_INT") { setTab("gerencia"); setGerSubTab("INTERESES"); }
             else setTab(k);
           },
-          className: `flex flex-col items-center justify-center py-1.5 text-[10px] font-extrabold rounded-xl min-h-[48px] transition ${(tab === k || (tab === "gerencia" && ((k === "ger_ACT" && gerSubTab === "ACTIVIDAD") || (k === "ger_MET" && gerSubTab === "METAS") || (k === "ger_INT" && gerSubTab === "INTERESES")))) ? "text-[#1b4332] dark:text-[#59B447] bg-emerald-50 dark:bg-emerald-950/40" : "text-slate-500"}`
+          className: `flex flex-col items-center justify-center py-1.5 text-[10px] font-extrabold rounded-2xl min-h-[52px] transition ${(tab === k || (tab === "gerencia" && ((k === "ger_ACT" && gerSubTab === "ACTIVIDAD") || (k === "ger_MET" && gerSubTab === "METAS") || (k === "ger_INT" && gerSubTab === "INTERESES")))) ? "text-[#1b4332] dark:text-[#59B447] bg-emerald-50 dark:bg-emerald-950/40" : "text-slate-500"}`
         }, React.createElement("span", { className: "text-lg leading-none mb-0.5" }, ic), l)
       )
     ),
@@ -5993,7 +6029,7 @@ function App() {
 
     // ==================== MODAL 1: MENSAJE WHATSAPP AL CLIENTE ====================
     modalMsg && React.createElement("div", { className: "fixed inset-0 bg-slate-950/70 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" },
-      React.createElement("div", { className: "bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 space-y-3 shadow-2xl max-h-[92vh] overflow-y-auto" },
+      React.createElement("div", { className: "bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-4 sm:p-5 pb-6 sm:pb-5 safe-bottom space-y-3 shadow-2xl max-h-[90dvh] overflow-y-auto" },
         React.createElement("div", { className: "flex justify-between items-center" },
           React.createElement("h3", { className: "font-extrabold text-sm" }, "💬 Enviar Mensaje WhatsApp"),
           React.createElement("button", { type: "button", onClick: () => { setModalMsg(null); setShowWaScheduleInfo(false); }, className: "px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold" }, "✕")
@@ -6027,7 +6063,58 @@ function App() {
             React.createElement("input", { type: "number", step: "0.10", value: msgMontoEdit, onChange: e => setMsgMontoEdit(e.target.value), className: "w-28 px-2.5 py-1 rounded-lg border-2 border-[#59B447] bg-white dark:bg-slate-950 text-xs font-black text-right" })
           )
         ),
-        React.createElement("textarea", { rows: "8", readOnly: true, value: modalMsg.remitenteAdmin ? renderMensajeTexto(modalMsg.pago, modalMsg.tipo, msgMontoEdit).replace(presentacionFinal, modalMsg.remitenteAdmin) : renderMensajeTexto(modalMsg.pago, modalMsg.tipo, msgMontoEdit), className: "w-full p-3 rounded-2xl bg-emerald-50/50 dark:bg-slate-800 border text-xs font-medium" }),
+        // Visualizador y selector de Medio de Pago (priorizando la sede del asesor, desde carpeta privada)
+        mediosPagoList.length > 0 && (() => {
+          const seleccionarMedioPago = async (id) => {
+            setMedioPagoSelId(id);
+            if (!id || mediosPagoImgCache[id]) return;
+            setMedioPagoCargando(true);
+            try {
+              const rImg = await fetch(`${GAS_BOVEDA_URL}?action=getMedioPagoImg&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&sessionToken=${encodeURIComponent(session?.usuario?.sessionToken || "")}&fileId=${encodeURIComponent(id)}`, { method: "GET", redirect: "follow" });
+              const jImg = JSON.parse(await rImg.text());
+              if (jImg?.status === "ok" && jImg.dataUrl) {
+                setMediosPagoImgCache(prev => ({ ...prev, [id]: jImg.dataUrl }));
+              }
+            } catch {}
+            setMedioPagoCargando(false);
+          };
+          const selObj = mediosPagoList.find(m => m.id === medioPagoSelId);
+          const previewUrl = medioPagoSelId ? mediosPagoImgCache[medioPagoSelId] : "";
+          const miSedeUp = quitarTildes(session?.usuario?.sede || "HUACHO").toUpperCase();
+          return React.createElement("div", { className: "p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2" },
+            React.createElement("div", { className: "flex items-center justify-between gap-2" },
+              React.createElement("span", { className: "text-[11px] font-black text-slate-700 dark:text-slate-200" }, "💳 Adjuntar Medio de Pago (sin descargar):"),
+              medioPagoSelId && React.createElement("button", { type: "button", onClick: () => setMedioPagoSelId(""), className: "text-[10px] font-black text-rose-600" }, "Quitar")
+            ),
+            React.createElement("div", { className: "flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5" },
+              React.createElement("button", {
+                type: "button",
+                onClick: () => setMedioPagoSelId(""),
+                className: `shrink-0 px-2.5 py-1.5 rounded-xl text-[11px] font-black border ${!medioPagoSelId ? "bg-slate-900 text-white border-slate-900" : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700"}`
+              }, "Solo texto"),
+              mediosPagoList.map(m =>
+                React.createElement("button", {
+                  key: m.id,
+                  type: "button",
+                  onClick: () => seleccionarMedioPago(m.id),
+                  className: `shrink-0 px-2.5 py-1.5 rounded-xl text-[11px] font-black border ${medioPagoSelId === m.id ? "bg-[#59B447] text-white border-[#59B447]" : (m.sede === miSedeUp ? "bg-emerald-50 text-emerald-900 border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-200" : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700")}`
+                }, m.sede === miSedeUp ? "⭐ " + m.etiqueta : m.etiqueta)
+              )
+            ),
+            medioPagoSelId && React.createElement("div", { className: "flex items-center gap-2.5 p-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800" },
+              medioPagoCargando
+                ? React.createElement("div", { className: "w-14 h-14 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-xs animate-pulse" }, "⏳")
+                : previewUrl
+                  ? React.createElement("img", { src: previewUrl, alt: selObj?.etiqueta || "Medio de pago", className: "w-14 h-14 rounded-lg object-cover border shrink-0" })
+                  : React.createElement("div", { className: "w-14 h-14 rounded-lg bg-slate-100 flex items-center justify-center text-lg" }, "🖼️"),
+              React.createElement("div", { className: "min-w-0 flex-1 text-[11px]" },
+                React.createElement("div", { className: "font-black text-emerald-800 dark:text-emerald-300 truncate" }, "✅ ", selObj?.etiqueta || "Imagen seleccionada"),
+                React.createElement("div", { className: "text-[10px] text-slate-500" }, "Se enviará junto con el texto directo a WhatsApp sin guardarse en tu galería.")
+              )
+            )
+          );
+        })(),
+        React.createElement("textarea", { rows: "7", readOnly: true, value: modalMsg.remitenteAdmin ? renderMensajeTexto(modalMsg.pago, modalMsg.tipo, msgMontoEdit).replace(presentacionFinal, modalMsg.remitenteAdmin) : renderMensajeTexto(modalMsg.pago, modalMsg.tipo, msgMontoEdit), className: "w-full p-3 rounded-2xl bg-emerald-50/50 dark:bg-slate-800 border text-xs font-medium" }),
         React.createElement("div", { className: "grid grid-cols-2 gap-2" },
           React.createElement("button", {
             type: "button",
@@ -6035,24 +6122,56 @@ function App() {
               copiarAlPortapapeles(renderMensajeTexto(modalMsg.pago, modalMsg.tipo, msgMontoEdit));
               notify("📋 Mensaje copiado");
             },
-            className: "py-3 rounded-2xl bg-slate-900 text-white font-extrabold text-xs"
+            className: "py-3 rounded-2xl bg-slate-900 text-white font-extrabold text-xs min-h-[46px]"
           }, "📋 Copiar"),
           React.createElement("div", { className: "flex gap-1.5" },
             React.createElement("button", {
               type: "button",
-              onClick: () => {
+              onClick: async () => {
                 const telRaw = String(modalMsg.pago.telefono_real || "").replace(/\D/g, "");
                 const telWa = telRaw.length === 9 ? "51" + telRaw : (telRaw.length === 11 && telRaw.startsWith("51") ? telRaw : "");
                 const txtBase = renderMensajeTexto(modalMsg.pago, modalMsg.tipo, msgMontoEdit);
                 const txtWa = modalMsg.remitenteAdmin ? txtBase.replace(presentacionFinal, modalMsg.remitenteAdmin) : txtBase;
-                const urlWa = telWa ? `https://wa.me/${telWa}?text=${encodeURIComponent(txtWa)}` : `https://wa.me/?text=${encodeURIComponent(txtWa)}`;
                 registrarActividadHoy("MENSAJE", modalMsg.pago);
+
+                // Si seleccionó un Medio de Pago con imagen, compartir Imagen + Texto directo (Web Share API, sin descargar)
+                if (medioPagoSelId) {
+                  let dataUrl = mediosPagoImgCache[medioPagoSelId];
+                  if (!dataUrl) {
+                    try {
+                      const rImg = await fetch(`${GAS_BOVEDA_URL}?action=getMedioPagoImg&appKey=${encodeURIComponent(BOVEDA_APP_KEY)}&sessionToken=${encodeURIComponent(session?.usuario?.sessionToken || "")}&fileId=${encodeURIComponent(medioPagoSelId)}`, { method: "GET", redirect: "follow" });
+                      const jImg = JSON.parse(await rImg.text());
+                      if (jImg?.status === "ok" && jImg.dataUrl) {
+                        dataUrl = jImg.dataUrl;
+                        setMediosPagoImgCache(prev => ({ ...prev, [medioPagoSelId]: dataUrl }));
+                      }
+                    } catch {}
+                  }
+                  if (dataUrl && typeof navigator !== "undefined" && navigator.share) {
+                    try {
+                      const resBlob = await fetch(dataUrl);
+                      const blob = await resBlob.blob();
+                      const selMeta = mediosPagoList.find(m => m.id === medioPagoSelId);
+                      const file = new File([blob], selMeta?.nombre || "medio_de_pago.jpg", { type: blob.type || "image/jpeg" });
+                      if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+                        copiarAlPortapapeles(txtWa);
+                        await navigator.share({ files: [file], text: txtWa });
+                        setModalMsg(null);
+                        setShowWaScheduleInfo(false);
+                        return;
+                      }
+                    } catch (err) {
+                      if (err && err.name === "AbortError") return;
+                    }
+                  }
+                }
+                const urlWa = telWa ? `https://wa.me/${telWa}?text=${encodeURIComponent(txtWa)}` : `https://wa.me/?text=${encodeURIComponent(txtWa)}`;
                 window.open(urlWa, "_blank", "noopener noreferrer");
                 setModalMsg(null);
                 setShowWaScheduleInfo(false);
               },
-              className: "flex-1 py-3 rounded-2xl bg-[#25D366] text-white font-extrabold text-xs"
-            }, "💬 Abrir WhatsApp"),
+              className: "flex-1 py-3 rounded-2xl bg-[#25D366] text-white font-extrabold text-xs min-h-[46px]"
+            }, medioPagoSelId ? "📲 Enviar Img + Texto" : "💬 Abrir WhatsApp"),
             React.createElement("button", {
               type: "button",
               onClick: () => setShowWaScheduleInfo(!showWaScheduleInfo),
@@ -6072,7 +6191,7 @@ function App() {
 
     // ==================== MODAL 2: SOLICITAR EJECUCIÓN A SEDE ====================
     modalSede && React.createElement("div", { className: "fixed inset-0 bg-slate-950/75 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" },
-      React.createElement("div", { className: "bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 space-y-3 shadow-2xl" },
+      React.createElement("div", { className: "bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-4 sm:p-5 pb-6 sm:pb-5 safe-bottom space-y-3 shadow-2xl max-h-[90dvh] overflow-y-auto" },
         React.createElement("div", { className: "flex justify-between items-center" },
           React.createElement("h3", { className: "font-black text-sm" }, "⚡ Solicitar Ejecución a Sede (", session.usuario.sede, ")"),
           React.createElement("button", { type: "button", onClick: () => setModalSede(null), className: "px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold" }, "✕")
@@ -6120,7 +6239,7 @@ function App() {
         .reduce((s, q) => s + calcularMoraCuota(q, hoyISO, moraActiva), 0);
 
       return React.createElement("div", { className: "fixed inset-0 bg-slate-950/75 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" },
-        React.createElement("div", { className: "bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto" },
+        React.createElement("div", { className: "bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-4 sm:p-5 pb-6 sm:pb-5 safe-bottom space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto" },
           React.createElement("div", { className: "flex justify-between items-center" },
             React.createElement("h3", { className: "font-black text-base" }, "❓ ¿Se ejecutó este pago en Caja?"),
             React.createElement("button", { type: "button", onClick: () => setCobroModal(null), className: "px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold" }, "✕")
@@ -6312,7 +6431,6 @@ function App() {
                             React.createElement("input", { type: "checkbox", checked, onChange: () => toggleCuotaRecalc(q.cuota_id), className: "w-4 h-4 accent-[#59B447]" }),
                             React.createElement("div", null,
                               React.createElement("span", { className: "font-extrabold" }, "Cuota ", q.numero_cuota, "/", q.total_cuotas),
-                              React.createElement("span", { className: "text-[10px] text-slate-500 ml-1" }, "(", formatDateDDMMYYYY(q.fecha_vencimiento), ")"),
                               dM > 0 && React.createElement("span", { className: "ml-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-black" }, dM, "d mora")
                             )
                           ),
@@ -6733,7 +6851,7 @@ function App() {
       ].filter(v => v !== null).join("\n");
 
       return React.createElement("div", { className: "fixed inset-0 bg-slate-950/75 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" },
-        React.createElement("div", { className: "bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 space-y-3.5 shadow-2xl max-h-[92vh] overflow-y-auto" },
+        React.createElement("div", { className: "bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-4 sm:p-5 pb-6 sm:pb-5 safe-bottom space-y-3.5 shadow-2xl max-h-[90dvh] overflow-y-auto" },
           React.createElement("div", { className: "flex justify-between items-center" },
             React.createElement("div", null,
               React.createElement("span", { className: "text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900" }, "Simulador de Compromiso de Pago"),
@@ -6861,7 +6979,7 @@ function App() {
       });
 
       return React.createElement("div", { className: "fixed inset-0 bg-slate-950/75 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" },
-        React.createElement("div", { className: "bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-5 space-y-3 shadow-2xl max-h-[92vh] overflow-y-auto" },
+        React.createElement("div", { className: "bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl max-w-lg w-full p-4 sm:p-5 pb-6 sm:pb-5 safe-bottom space-y-3 shadow-2xl max-h-[90dvh] overflow-y-auto" },
           React.createElement("div", { className: "flex justify-between items-center" },
             React.createElement("div", null,
               React.createElement("span", { className: "text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-900" }, "Formato Simulador • Renovación / Ampliación"),
