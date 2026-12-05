@@ -1316,6 +1316,8 @@ function App() {
   const [dCuotasPagadasMap, setDCuotasPagadasMap] = React.useState({}); // { [nroCuota]: true }
   const [dAbonoFavor, setDAbonoFavor] = React.useState("0");
   const [dMoraCustomVigente, setDMoraCustomVigente] = React.useState("");
+  const [dCustodiaVigente, setDCustodiaVigente] = React.useState("");
+  const [dAporteDispVigente, setDAporteDispVigente] = React.useState("");
   const [dMod, setDMod] = React.useState("INDIVIDUAL");
   const [dCliente, setDCliente] = React.useState("");
   const [dApellidos, setDApellidos] = React.useState("");
@@ -1949,6 +1951,28 @@ function App() {
       };
     });
     setCuotas(prev => [...nuevasCuotas, ...prev]);
+    if (esVigente) {
+      const custVig = Math.max(0, Math.round(parseNum(dCustodiaVigente) * 100) / 100);
+      if (custVig >= 0.01) {
+        setCustodiaMap(prev => ({
+          ...prev,
+          [credId]: [{
+            id: "CUST-VIG-" + Date.now(),
+            fecha: dFecha || hoyISO,
+            hora: "00:00",
+            monto: custVig,
+            nota: "Custodia previa registrada"
+          }]
+        }));
+      }
+      if (apNuevo > 0 && dAporteDispVigente !== "" && !isNaN(parseFloat(dAporteDispVigente))) {
+        const dispAp = Math.max(0, Math.min(apNuevo, Math.round(parseNum(dAporteDispVigente) * 100) / 100));
+        const faltanteAp = Math.round((apNuevo - dispAp) * 100) / 100;
+        if (faltanteAp >= 0.01) {
+          setAporteUsadoCredMap(prev => ({ ...prev, [credId]: faltanteAp }));
+        }
+      }
+    }
     setCancelados(prev => prev.filter(x => quitarTildes(x.cliente_nombre).toUpperCase() !== nomNorm));
     setDCliente("");
     setDApellidos("");
@@ -1959,6 +1983,8 @@ function App() {
     setDCuotasPagadasMap({});
     setDAbonoFavor("0");
     setDMoraCustomVigente("");
+    setDCustodiaVigente("");
+    setDAporteDispVigente("");
     setAlertaDup(null);
     const primeraPend = nuevasCuotas.find(x => x.estado !== "PAGADO");
     notify(esVigente ? `✅ Crédito vigente registrado (${pagadasCountVig} pagadas, ${nuevasCuotas.length - pagadasCountVig} pendientes)` : `✅ Desembolso agregado a tu Calendario (${simDesem.cronograma.length} cuotas)`);
@@ -3308,15 +3334,28 @@ function App() {
               const [vOrig, vDest] = await Promise.all([cargarDec(objOrigen.usuario), cargarDec(objDestino.usuario)]);
               const verNow = Date.now() + 5000;
               const cliMover = (vOrig?.clientes || []).filter(c => trasSelIds.includes(c.cliente_id));
+              const credIdsMover = new Set(cuotasAMover.map(q => q.credito_id).filter(Boolean));
+              const custOrig = { ...(vOrig?.custodiaMap || {}) };
+              const custDest = { ...(vDest?.custodiaMap || {}) };
+              const apOrig = { ...(vOrig?.aporteUsadoCredMap || {}) };
+              const apDest = { ...(vDest?.aporteUsadoCredMap || {}) };
+              credIdsMover.forEach(cid => {
+                if (custOrig[cid] !== undefined) { custDest[cid] = custOrig[cid]; delete custOrig[cid]; }
+                if (apOrig[cid] !== undefined) { apDest[cid] = apOrig[cid]; delete apOrig[cid]; }
+              });
               const nuevoOrig = {
-                ...(vOrig || { diaSistemaISO: hoyISO, cancelados: [], pagosLog: [], plantillas: PLANTILLAS_DEFECTO, asesorAcciones: {}, actividadLog: [], custodiaMap: {}, aporteUsadoCredMap: {}, prefs: {} }),
+                ...(vOrig || { diaSistemaISO: hoyISO, cancelados: [], pagosLog: [], plantillas: PLANTILLAS_DEFECTO, asesorAcciones: {}, actividadLog: [], prefs: {} }),
+                custodiaMap: custOrig,
+                aporteUsadoCredMap: apOrig,
                 cuotas: (vOrig?.cuotas || objOrigen.cuotas || []).filter(q => !trasSelIds.includes(q.cliente_id)),
                 clientes: (vOrig?.clientes || []).filter(c => !trasSelIds.includes(c.cliente_id)),
                 versionTs: verNow
               };
               const idsDest = new Set((vDest?.clientes || []).map(c => c.cliente_id));
               const nuevoDest = {
-                ...(vDest || { diaSistemaISO: hoyISO, cancelados: [], pagosLog: [], plantillas: PLANTILLAS_DEFECTO, asesorAcciones: {}, actividadLog: [], custodiaMap: {}, aporteUsadoCredMap: {}, prefs: {} }),
+                ...(vDest || { diaSistemaISO: hoyISO, cancelados: [], pagosLog: [], plantillas: PLANTILLAS_DEFECTO, asesorAcciones: {}, actividadLog: [], prefs: {} }),
+                custodiaMap: custDest,
+                aporteUsadoCredMap: apDest,
                 cuotas: [...cuotasAMover, ...(vDest?.cuotas || objDestino.cuotas || [])],
                 clientes: [...cliMover.filter(c => !idsDest.has(c.cliente_id)), ...(vDest?.clientes || [])],
                 versionTs: verNow
@@ -5156,6 +5195,33 @@ function App() {
                       onChange: e => setDMoraCustomVigente(e.target.value),
                       placeholder: moraAuto.toFixed(2),
                       className: "w-full px-2.5 py-1.5 rounded-xl border border-rose-300 bg-white dark:bg-slate-900 text-xs font-black text-right"
+                    })
+                  )
+                ),
+                React.createElement("div", { className: "grid grid-cols-1 sm:grid-cols-2 gap-2" },
+                  React.createElement("div", null,
+                    React.createElement("label", { className: "text-[10px] font-extrabold text-teal-900 dark:text-teal-200 block mb-1" }, "💰 Custodia previa en caja (S/)"),
+                    React.createElement("input", {
+                      type: "number", step: "0.10", min: "0",
+                      value: dCustodiaVigente,
+                      onChange: e => setDCustodiaVigente(e.target.value),
+                      placeholder: "0.00",
+                      className: "w-full px-2.5 py-1.5 rounded-xl border border-teal-300 bg-white dark:bg-slate-900 text-xs font-black text-right"
+                    })
+                  ),
+                  React.createElement("div", null,
+                    React.createElement("label", { className: "text-[10px] font-extrabold text-emerald-900 dark:text-emerald-200 block mb-1" },
+                      Number(dFreq) === 1
+                        ? "🏦 Aporte 10% (Diario: no aplica)"
+                        : `🏦 Aporte 10% disponible hoy (Auto: ${formatMoney(Math.round(totDesem.bruto * 0.1 * 100) / 100)})`
+                    ),
+                    React.createElement("input", {
+                      type: "number", step: "0.10", min: "0",
+                      disabled: Number(dFreq) === 1,
+                      value: dAporteDispVigente,
+                      onChange: e => setDAporteDispVigente(e.target.value),
+                      placeholder: Number(dFreq) === 1 ? "0.00" : (Math.round(totDesem.bruto * 0.1 * 100) / 100).toFixed(2),
+                      className: "w-full px-2.5 py-1.5 rounded-xl border border-emerald-300 bg-white dark:bg-slate-900 text-xs font-black text-right disabled:opacity-50"
                     })
                   )
                 ),
